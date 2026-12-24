@@ -1,0 +1,22 @@
+{
+  "name": "hermes-ide-bridge",
+  "version": "1.0.0",
+  "description": "Local zero-API-cost IDE chat session bridge, harness orchestrator, MCP server, and OpenAI-compatible gateway for Hermes Agent and OpenClaw",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "hermes-bridge": "./bin/hermes-bridge.mjs",
+    "hermes-bridge-mcp": "./bin/mcp-server.mjs"
+  },
+  "scripts": {
+    "start": "node bin/hermes-bridge.mjs start",
+    "desktop": "node bin/hermes-bridge.mjs desktop",
+    "mcp": "node bin/mcp-server.mjs",
+    "status": "node bin/hermes-bridge.mjs status",
+    "sessions": "node bin/hermes-bridge.mjs sessions",
+    "build:dist": "node scripts/build-dist.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

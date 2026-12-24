@@ -1,0 +1,187 @@
+import { EventEmitter } from 'node:events';
+import path from 'node:path';
+import { loadConfig } from '../config.mjs';
+import { detectDefaultVerifyCmd } from '../harness/verifier.mjs';
+import { listActiveIdeWindows, formatRelativeAgo } from './windows.mjs';
+import { discoverClaudeSessions, loadClaudeHistory } from './claude.mjs';
+import { discoverAntigravitySessions, loadAntigravityHistory } from './antigravity.mjs';
+import { discoverVscodeSessions, loadVscodeHistory } from './vscode.mjs';
+import { discoverCursorSessions, loadCursorHistory } from './cursor.mjs';
+import { discoverKiroSessions, loadKiroHistory } from './kiro.mjs';
+
+const PROVIDER_LABELS = {
+  'claude-code': { name: 'Claude Code', short: 'CC', kind: 'CLI', subscription: 'Claude Sub' },
+  antigravity: { name: 'Antigravity', short: 'AG', kind: 'IDE', subscription: 'Gemini Sub' },
+  vscode: { name: 'VS Code', short: 'VS', kind: 'Copilot Chat', subscription: 'GitHub Copilot' },
+  cursor: { name: 'Cursor', short: 'CU', kind: 'IDE', subscription: 'Cursor Sub' },
+  kiro: { name: 'Kiro', short: 'KR', kind: 'Spec IDE', subscription: 'Kiro Sub' }
+};
+
+export class SessionRegistry extends EventEmitter {
+  constructor() {
+    super();
+    this.sessions = [];
+    this.windows = [];
+    this.timer = null;
+    this.refreshing = null;
+    this.lastUpdatedAt = 0;
+  }
+
+  async refresh() {
+    if (this.refreshing) return this.refreshing;
+
+    this.refreshing = (async () => {
+      const cfg = loadConfig();
+      const [winRes, claudeRes, agRes, vscRes, curRes, kiroRes] = await Promise.allSettled([
+        listActiveIdeWindows(),
+        discoverClaudeSessions(15),
+        discoverAntigravitySessions(15),
+        discoverVscodeSessions(15),
+        discoverCursorSessions(15),
+        discoverKiroSessions(15)
+      ]);
+
+      const windows = winRes.status === 'fulfilled' ? winRes.value : [];
+      const collected = [
+        ...(claudeRes.status === 'fulfilled' ? claudeRes.value : []),
+        ...(agRes.status === 'fulfilled' ? agRes.value : []),
+        ...(vscRes.status === 'fulfilled' ? vscRes.value : []),
+        ...(curRes.status === 'fulfilled' ? curRes.value : []),
+        ...(kiroRes.status === 'fulfilled' ? kiroRes.value : [])
+      ];
+
+      const windowsByProvider = new Map();
+      for (const w of windows) {
+        if (!windowsByProvider.has(w.provider)) windowsByProvider.set(w.provider, []);
+        windowsByProvider.get(w.provider).push(w);
+      }
+
+      const nowMs = Date.now();
+      const coveredProviders = new Set();
+
+      const enriched = collected.map((sess) => {
+        coveredProviders.add(sess.provider);
+        const providerWins = windowsByProvider.get(sess.provider) || [];
+        let matchedWin = null;
+        if (sess.workspace) {
+          const base = path.basename(sess.workspace).toLowerCase();
+          matchedWin = providerWins.find((w) => w.title.toLowerCase().includes(base)) || providerWins[0] || null;
+        } else {
+          matchedWin = providerWins[0] || null;
+        }
+
+        const overrideVerify = cfg.sessionVerifyCmds[sess.id];
+        const autoVerify = sess.workspace ? detectDefaultVerifyCmd(sess.workspace) : '';
+        const transport = cfg.sessionTransports[sess.id] || cfg.defaultTransport;
+
+        return {
+          ...sess,
+          isWindowOpen: Boolean(matchedWin),
+          windowPid: matchedWin ? matchedWin.pid : null,
+          windowTitle: matchedWin ? matchedWin.title : '',
+          verifyCmd: overrideVerify !== undefined ? overrideVerify : autoVerify,
+          transport,
+          agoLabel: formatRelativeAgo(sess.lastActivityMs, nowMs)
+        };
+      });
+
+      for (const [provider, wins] of windowsByProvider.entries()) {
+        if (coveredProviders.has(provider) || wins.length === 0) continue;
+        const meta = PROVIDER_LABELS[provider];
+        if (!meta) continue;
+        const win = wins[0];
+        const sid = `${provider}:window-${win.pid}`;
+        enriched.push({
+          id: sid,
+          provider,
+          providerName: meta.name,
+          short: meta.short,
+          kind: meta.kind,
+          nativeSessionId: `window-${win.pid}`,
+          title: win.title,
+          workspace: '',
+          subscription: meta.subscription,
+          model: provider,
+          lastActivityMs: nowMs,
+          preview: `Open window: ${win.title}`,
+          sourcePath: '',
+          sourceSize: 0,
+          isWindowOpen: true,
+          windowPid: win.pid,
+          windowTitle: win.title,
+          verifyCmd: cfg.sessionVerifyCmds[sid] || '',
+          transport: cfg.sessionTransports[sid] || 'ui-ghost',
+          agoLabel: 'just now'
+        });
+      }
+
+      enriched.sort((a, b) => b.lastActivityMs - a.lastActivityMs);
+
+      const prevSig = this.sessions.slice(0, 12).map((s) => `${s.id}:${Math.floor(s.lastActivityMs / 1000)}:${s.isWindowOpen}`).join('|');
+      const nextSig = enriched.slice(0, 12).map((s) => `${s.id}:${Math.floor(s.lastActivityMs / 1000)}:${s.isWindowOpen}`).join('|');
+
+      this.windows = windows;
+      this.sessions = enriched;
+      this.lastUpdatedAt = nowMs;
+
+      if (prevSig !== nextSig) {
+        this.emit('sessions_updated', enriched);
+      }
+
+      return enriched;
+    })();
+
+    try {
+      return await this.refreshing;
+    } finally {
+      this.refreshing = null;
+    }
+  }
+
+  getSessions() {
+    const nowMs = Date.now();
+    return this.sessions.map((s) => ({
+      ...s,
+      agoLabel: formatRelativeAgo(s.lastActivityMs, nowMs)
+    }));
+  }
+
+  getWindows() {
+    return this.windows;
+  }
+
+  getSession(id) {
+    if (!id) return null;
+    if (id === 'latest' || id === 'bridge/latest') return this.sessions[0] || null;
+    const direct = this.sessions.find((s) => s.id === id || s.nativeSessionId === id);
+    if (direct) return direct;
+    const byProvider = this.sessions.find((s) => s.provider === id);
+    return byProvider || null;
+  }
+
+  async getSessionHistory(id, maxMessages = 30) {
+    const session = this.getSession(id);
+    if (!session) return [];
+    if (session.provider === 'claude-code') return loadClaudeHistory(session.sourcePath, maxMessages);
+    if (session.provider === 'antigravity') return loadAntigravityHistory(session.sourcePath, maxMessages);
+    if (session.provider === 'vscode') return loadVscodeHistory(session.sourcePath, maxMessages);
+    if (session.provider === 'cursor') return loadCursorHistory(session.nativeSessionId, maxMessages);
+    if (session.provider === 'kiro') return loadKiroHistory(session.sourcePath, maxMessages);
+    return [];
+  }
+
+  startPolling(intervalMs = 4000) {
+    this.stopPolling();
+    this.timer = setInterval(() => {
+      this.refresh().catch(() => {});
+    }, intervalMs);
+    if (typeof this.timer.unref === 'function') this.timer.unref();
+  }
+
+  stopPolling() {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+}

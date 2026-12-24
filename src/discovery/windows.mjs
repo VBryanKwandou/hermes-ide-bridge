@@ -1,0 +1,105 @@
+import fs from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+export function readFileTail(filePath, maxBytes = 131072) {
+  let fd = null;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size === 0) {
+      return { text: '', size: stat.size, mtimeMs: stat.mtimeMs };
+    }
+    const readLen = Math.min(maxBytes, stat.size);
+    const startOffset = Math.max(0, stat.size - readLen);
+    const buf = Buffer.alloc(readLen);
+    fd = fs.openSync(filePath, 'r');
+    const bytesRead = fs.readSync(fd, buf, 0, readLen, startOffset);
+    let text = buf.toString('utf8', 0, bytesRead);
+    if (startOffset > 0) {
+      const nl = text.indexOf('\n');
+      text = nl >= 0 ? text.slice(nl + 1) : '';
+    }
+    return { text, size: stat.size, mtimeMs: stat.mtimeMs };
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+export function cleanSnippet(input, maxLen = 140) {
+  if (typeof input !== 'string') return '';
+  const collapsed = input.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  return collapsed.length > maxLen ? `${collapsed.slice(0, maxLen - 3)}...` : collapsed;
+}
+
+export function formatRelativeAgo(timestampMs, nowMs = Date.now()) {
+  if (!timestampMs || !Number.isFinite(timestampMs)) return 'unknown';
+  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
+  if (diffSec < 10) return 'just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 48) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `${diffDay}d ago`;
+}
+
+export function mapProcessToProvider(processName) {
+  const lower = String(processName || '').toLowerCase();
+  if (lower === 'antigravity ide' || lower === 'antigravity') return 'antigravity';
+  if (lower === 'code' || lower === 'code - insiders') return 'vscode';
+  if (lower === 'cursor') return 'cursor';
+  if (lower === 'kiro') return 'kiro';
+  if (lower === 'claude' || lower === 'windowsterminal') return 'claude-code';
+  return null;
+}
+
+export function decodeWorkspaceUri(uri) {
+  if (!uri || typeof uri !== 'string') return '';
+  if (!uri.startsWith('file://')) return uri;
+  try {
+    const parsed = new URL(uri);
+    let pathname = decodeURIComponent(parsed.pathname);
+    if (/^\/[a-zA-Z]:/.test(pathname)) {
+      pathname = pathname.slice(1);
+    }
+    return pathname.replace(/\//g, '\\');
+  } catch {
+    return uri;
+  }
+}
+
+export async function listActiveIdeWindows() {
+  const psScript =
+    'Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } | Select-Object ProcessName, Id, MainWindowTitle | ConvertTo-Json -Compress';
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      { timeout: 4000, windowsHide: true, maxBuffer: 512 * 1024 }
+    );
+    const trimmed = String(stdout || '').trim();
+    if (!trimmed) return [];
+    const parsed = JSON.parse(trimmed);
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    return list
+      .map((item) => {
+        const provider = mapProcessToProvider(item.ProcessName);
+        if (!provider) return null;
+        return {
+          provider,
+          processName: String(item.ProcessName || ''),
+          pid: Number(item.Id) || 0,
+          title: String(item.MainWindowTitle || '')
+        };
+      })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}

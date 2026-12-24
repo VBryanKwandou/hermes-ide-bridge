@@ -1,0 +1,152 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { getRuntimePaths } from '../config.mjs';
+
+function timestampSuffix() {
+  return new Date().toISOString().replace(/[:.]/g, '-');
+}
+
+function makeBackup(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  const backupPath = `${filePath}.bak.${timestampSuffix()}`;
+  fs.copyFileSync(filePath, backupPath);
+  return backupPath;
+}
+
+export function buildMcpSnippet(mcpScriptPath) {
+  return {
+    mcpServers: {
+      'hermes-ide-bridge': {
+        command: process.execPath,
+        args: [mcpScriptPath]
+      }
+    }
+  };
+}
+
+export function getIntegrationStatus({ port = 4789 } = {}) {
+  const paths = getRuntimePaths();
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+
+  let hermesWired = false;
+  if (fs.existsSync(paths.hermesConfig)) {
+    try {
+      const content = fs.readFileSync(paths.hermesConfig, 'utf8');
+      hermesWired = content.includes('hermes-ide-bridge');
+    } catch {}
+  }
+
+  let openclawWired = false;
+  if (fs.existsSync(paths.openclawConfig)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(paths.openclawConfig, 'utf8'));
+      openclawWired = Boolean(parsed?.models?.providers?.['hermes-ide-bridge']);
+    } catch {}
+  }
+
+  return {
+    baseUrl,
+    mcpScriptPath: paths.mcpScript,
+    mcpSnippet: buildMcpSnippet(paths.mcpScript),
+    hermes: {
+      configPath: paths.hermesConfig,
+      exists: fs.existsSync(paths.hermesConfig),
+      wired: hermesWired
+    },
+    openclaw: {
+      configPath: paths.openclawConfig,
+      exists: fs.existsSync(paths.openclawConfig),
+      wired: openclawWired
+    }
+  };
+}
+
+export function wireHermesConfig({ configPath, port = 4789, mcpScriptPath } = {}) {
+  const paths = getRuntimePaths();
+  const targetPath = configPath || paths.hermesConfig;
+  const resolvedMcp = mcpScriptPath || paths.mcpScript;
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const backupPath = makeBackup(targetPath);
+  const existing = fs.existsSync(targetPath) ? fs.readFileSync(targetPath, 'utf8') : '';
+
+  const providerBlock = [
+    '  - name: hermes-ide-bridge',
+    `    base_url: ${baseUrl}`,
+    '    api_key: hermes-bridge-local',
+    '    model: bridge/latest',
+    '    discover_models: true'
+  ].join('\n');
+
+  const mcpBlock = [
+    '  hermes-ide-bridge:',
+    `    command: "${process.execPath.replace(/\\/g, '\\\\')}"`,
+    '    args:',
+    `      - "${resolvedMcp.replace(/\\/g, '\\\\')}"`
+  ].join('\n');
+
+  let updated = existing;
+
+  if (!updated.includes('hermes-ide-bridge') || !updated.includes(baseUrl)) {
+    if (/^custom_providers:\s*\[\s*\]/m.test(updated)) {
+      updated = updated.replace(/^custom_providers:\s*\[\s*\]/m, `custom_providers:\n${providerBlock}`);
+    } else if (/^custom_providers:\s*$/m.test(updated)) {
+      if (!updated.includes('- name: hermes-ide-bridge')) {
+        updated = updated.replace(/^custom_providers:\s*$/m, `custom_providers:\n${providerBlock}`);
+      }
+    } else if (!updated.includes('- name: hermes-ide-bridge')) {
+      const sep = updated.endsWith('\n') || !updated ? '' : '\n';
+      updated += `${sep}\ncustom_providers:\n${providerBlock}\n`;
+    }
+  }
+
+  if (/^mcp_servers:\s*\{\s*\}/m.test(updated)) {
+    updated = updated.replace(/^mcp_servers:\s*\{\s*\}/m, `mcp_servers:\n${mcpBlock}`);
+  } else if (/^mcp_servers:\s*$/m.test(updated)) {
+    if (!updated.includes('  hermes-ide-bridge:')) {
+      updated = updated.replace(/^mcp_servers:\s*$/m, `mcp_servers:\n${mcpBlock}`);
+    }
+  } else if (!updated.includes('  hermes-ide-bridge:')) {
+    const sep = updated.endsWith('\n') || !updated ? '' : '\n';
+    updated += `${sep}\nmcp_servers:\n${mcpBlock}\n`;
+  }
+
+  fs.writeFileSync(targetPath, updated, 'utf8');
+  return { ok: true, configPath: targetPath, backupPath, baseUrl };
+}
+
+export function wireOpenClawConfig({ configPath, port = 4789 } = {}) {
+  const paths = getRuntimePaths();
+  const targetPath = configPath || paths.openclawConfig;
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const backupPath = makeBackup(targetPath);
+
+  let data = {};
+  if (fs.existsSync(targetPath)) {
+    const raw = fs.readFileSync(targetPath, 'utf8');
+    data = raw.trim() ? JSON.parse(raw) : {};
+  }
+
+  if (!data.models || typeof data.models !== 'object') data.models = {};
+  if (!data.models.providers || typeof data.models.providers !== 'object') data.models.providers = {};
+
+  data.models.providers['hermes-ide-bridge'] = {
+    baseUrl,
+    apiKey: 'hermes-bridge-local',
+    api: 'openai-completions',
+    models: [
+      { id: 'bridge/latest', name: 'Hermes IDE Bridge (Latest Active)' },
+      { id: 'bridge/claude-code', name: 'Claude Code Active Session' },
+      { id: 'bridge/antigravity', name: 'Antigravity Active Session' },
+      { id: 'bridge/vscode', name: 'VS Code Copilot Chat' },
+      { id: 'bridge/cursor', name: 'Cursor Active Session' },
+      { id: 'bridge/kiro', name: 'Kiro Active Session' }
+    ]
+  };
+
+  fs.writeFileSync(targetPath, JSON.stringify(data, null, 2), 'utf8');
+  return { ok: true, configPath: targetPath, backupPath, baseUrl };
+}

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-base-url="https://hermes-ide-bridge.vercel.app">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Walkthrough - Hermes IDE Bridge</title>
+  <meta name="description" content="Four steps from downloading the installer to a verified change in one of your open AI chats." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%231F5F46'/%3E%3Cpath d='M7 7v10M17 7v10M7 12h10' stroke='white' stroke-width='2' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/css/landing.css" />
+</head>
+<body>
+  <a class="skip" href="#main" data-i18n="skip">Skip to content</a>
+  <header class="bar">
+    <div class="bar-in">
+      <a class="brand" href="/">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 5v14M18 5v14M6 12h12"/></svg>
+        <span>Hermes IDE Bridge</span>
+      </a>
+      <div class="bar-tools">
+        <a class="bar-link" href="/" data-i18n="nav.home">Home</a>
+        <a class="bar-link" href="https://github.com/VBryanKwandou/hermes-ide-bridge" rel="noreferrer">GitHub</a>
+        <select id="lang" class="chip" aria-label="Language"></select>
+        <button type="button" id="theme" class="chip" aria-label="Theme">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap">
+        <p class="eyebrow" data-i18n="wt.eyebrow">Walkthrough</p>
+        <h1 data-i18n="wt.title">From download to a verified change.</h1>
+        <p class="lede" data-i18n="wt.lede">Four steps. The diagram below loops through them; nothing on this page talks to your computer except the health check.</p>
+
+        <div class="diagram" aria-hidden="true">
+          <svg viewBox="0 0 880 120" role="img">
+            <g class="node" data-n="0"><rect x="0" y="30" width="180" height="60" rx="8"/><text x="90" y="65" text-anchor="middle" data-i18n="wt.d1">installer</text></g>
+            <path class="edge" d="M180 60H233"/>
+            <g class="node" data-n="1"><rect x="233" y="30" width="180" height="60" rx="8"/><text x="323" y="65" text-anchor="middle" data-i18n="wt.d2">session list</text></g>
+            <path class="edge" d="M413 60H466"/>
+            <g class="node" data-n="2"><rect x="466" y="30" width="180" height="60" rx="8"/><text x="556" y="65" text-anchor="middle" data-i18n="wt.d3">goal sent</text></g>
+            <path class="edge" d="M646 60H699"/>
+            <g class="node" data-n="3"><rect x="699" y="30" width="180" height="60" rx="8"/><text x="789" y="65" text-anchor="middle" data-i18n="wt.d4">tests run</text></g>
+            <circle id="pulse" class="pulse" cx="180" cy="60" r="5"/>
+          </svg>
+        </div>
+
+        <ol class="steps" id="wtSteps">
+          <li data-n="0"><h3 data-i18n="wt.1t">Run the installer</h3><p data-i18n="wt.1d">Double-click Hermes-IDE-Bridge.cmd or paste the one-line command into Command Prompt.</p></li>
+          <li data-n="1"><h3 data-i18n="wt.2t">Choose a session</h3><p data-i18n="wt.2d">The newest conversation across your tools is at the top. Select it.</p></li>
+          <li data-n="2"><h3 data-i18n="wt.3t">Give it a goal</h3><p data-i18n="wt.3d">Hermes wraps your goal in guardrails and types it into that chat.</p></li>
+          <li data-n="3"><h3 data-i18n="wt.4t">Verify and retry</h3><p data-i18n="wt.4d">Your test command runs. If it fails, the output goes back to the same chat for another attempt.</p></li>
+        </ol>
+
+        <div class="row" style="margin-top: var(--s6)">
+          <a class="btn" href="/Hermes-IDE-Bridge.cmd" download data-i18n="wt.cta">Get the installer</a>
+          <a class="btn btn-quiet" href="/" data-i18n="wt.back">Back to install</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap foot-in">
+      <span class="live" id="status"><span class="dot" id="statusDot"></span><span id="statusText" data-i18n="foot.off">No local daemon found on 127.0.0.1:4789</span></span>
+      <span data-i18n="foot.lic">MIT License</span>
+    </div>
+  </footer>
+
+  <script src="/js/i18n.js"></script>
+  <script src="/js/landing.js"></script>
+</body>
+</html>
