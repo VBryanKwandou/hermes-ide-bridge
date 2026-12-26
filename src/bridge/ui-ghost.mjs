@@ -95,7 +95,7 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
       '-TypingMode',
       typingMode,
       '-AutoSubmit',
-      autoSubmit ? '$true' : '$false'
+      autoSubmit ? '1' : '0'
     ];
 
     const { stdout } = await execFileAsync('powershell.exe', args, {
@@ -133,6 +133,10 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
         mode: result.mode,
         charsSent: result.charsSent
       });
+      onEvent({
+        type: 'stream',
+        chunk: `Prompt injected into ${result.windowTitle || session.providerName} (PID ${result.pid}) and queued in active chat.\n`
+      });
     }
 
     if (options.fireAndForget) {
@@ -144,8 +148,8 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
       };
     }
 
-    const settleTimeoutMs = options.settleTimeoutMs || 90000;
-    const settleQuietMs = 5000;
+    const settleTimeoutMs = options.settleTimeoutMs || 15000;
+    const settleQuietMs = 3500;
     const startTime = Date.now();
     let lastSize = preSize;
     let lastGrowthAt = 0;
@@ -177,8 +181,8 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
 
     const deltaBytes = Math.max(0, lastSize - preSize);
     const reply = deltaBytes > 0
-      ? `Prompt injected into ${result.windowTitle} (PID ${result.pid}). Session transcript grew by ${deltaBytes} bytes.`
-      : `Prompt injected into ${result.windowTitle} (PID ${result.pid}). Ready for local verification or manual Verify Now.`;
+      ? `Prompt injected into ${result.windowTitle} (PID ${result.pid}) and queued in active chat. Transcript grew by ${deltaBytes} bytes.`
+      : `Prompt injected into ${result.windowTitle} (PID ${result.pid}) and queued in active chat.`;
 
     return {
       transport: 'ui-ghost',

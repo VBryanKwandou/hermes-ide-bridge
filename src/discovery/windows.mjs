@@ -74,20 +74,30 @@ export function decodeWorkspaceUri(uri) {
   }
 }
 
+let cachedWindows = [];
+let cachedWindowsAt = 0;
+
 export async function listActiveIdeWindows() {
+  if (cachedWindows.length > 0 && Date.now() - cachedWindowsAt < 10000) {
+    return cachedWindows;
+  }
   const psScript =
-    'Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } | Select-Object ProcessName, Id, MainWindowTitle | ConvertTo-Json -Compress';
+    "[System.Diagnostics.Process]::GetProcesses() | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -and $_.ProcessName -match 'Antigravity|Code|Cursor|Kiro|WindowsTerminal|claude' } | Select-Object ProcessName, Id, MainWindowTitle | ConvertTo-Json -Compress";
   try {
     const { stdout } = await execFileAsync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', psScript],
-      { timeout: 4000, windowsHide: true, maxBuffer: 512 * 1024 }
+      { timeout: 15000, windowsHide: true, maxBuffer: 512 * 1024 }
     );
     const trimmed = String(stdout || '').trim();
-    if (!trimmed) return [];
+    if (!trimmed) {
+      cachedWindows = [];
+      cachedWindowsAt = Date.now();
+      return [];
+    }
     const parsed = JSON.parse(trimmed);
     const list = Array.isArray(parsed) ? parsed : [parsed];
-    return list
+    const mapped = list
       .map((item) => {
         const provider = mapProcessToProvider(item.ProcessName);
         if (!provider) return null;
@@ -99,7 +109,10 @@ export async function listActiveIdeWindows() {
         };
       })
       .filter(Boolean);
+    cachedWindows = mapped;
+    cachedWindowsAt = Date.now();
+    return mapped;
   } catch {
-    return [];
+    return cachedWindows;
   }
 }

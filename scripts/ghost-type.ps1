@@ -7,7 +7,7 @@ param(
   [string]$Shortcut = "none",
   [ValidateSet("paste", "keystroke")]
   [string]$TypingMode = "paste",
-  [bool]$AutoSubmit = $true
+  [int]$AutoSubmit = 1
 )
 
 $ErrorActionPreference = "Stop"
@@ -234,7 +234,7 @@ if ($TypingMode -eq "paste") {
     Start-Sleep -Milliseconds 90
     [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_V)
     Start-Sleep -Milliseconds 160
-    if ($AutoSubmit) {
+    if ($AutoSubmit -ne 0) {
       [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
       Start-Sleep -Milliseconds 25
       [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
@@ -262,7 +262,7 @@ if ($TypingMode -eq "paste") {
     }
     Start-Sleep -Milliseconds 6
   }
-  if ($AutoSubmit) {
+  if ($AutoSubmit -ne 0) {
     Start-Sleep -Milliseconds 100
     [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
     Start-Sleep -Milliseconds 25

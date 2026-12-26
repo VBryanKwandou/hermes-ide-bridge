@@ -170,7 +170,7 @@ let cachedBinaries = null;
 let cachedBinariesAt = 0;
 
 export function detectBinaries(force = false) {
-  if (!force && cachedBinaries && Date.now() - cachedBinariesAt < 30000) {
+  if (!force && cachedBinaries && Date.now() - cachedBinariesAt < 600000) {
     return cachedBinaries;
   }
   const { home, localAppData } = getRuntimePaths();

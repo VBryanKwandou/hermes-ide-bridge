@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { HermesOrchestrator } from '../src/harness/orchestrator.mjs';
 import { createSubscriptionEnv } from '../src/bridge/native-cli.mjs';
+import { resolveAutoTransport } from '../src/bridge/index.mjs';
 import { wireHermesConfig, wireOpenClawConfig } from '../src/install/wire.mjs';
+import { PROJECT_ROOT } from '../src/config.mjs';
 
 test('createSubscriptionEnv strips paid API key environment variables', () => {
   process.env.ANTHROPIC_API_KEY = 'sk-check-1';
@@ -112,5 +114,41 @@ test('wireHermesConfig and wireOpenClawConfig create backups and preserve existi
     assert.equal(oJson.models.providers['hermes-ide-bridge'].baseUrl, 'http://127.0.0.1:4789/v1');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveAutoTransport routes open GUI IDEs directly to ui-ghost', () => {
+  assert.equal(resolveAutoTransport({ provider: 'antigravity', isWindowOpen: true }), 'ui-ghost');
+  assert.equal(resolveAutoTransport({ provider: 'kiro', isWindowOpen: true }), 'ui-ghost');
+  assert.equal(resolveAutoTransport({ provider: 'cursor', isWindowOpen: false }), 'ui-ghost');
+  assert.equal(resolveAutoTransport({ provider: 'cursor', isWindowOpen: true }), 'ui-ghost');
+});
+
+test('ghost-type.ps1 accepts integer AutoSubmit flag without parameter binding error', () => {
+  const ghostScript = path.join(PROJECT_ROOT, 'scripts', 'ghost-type.ps1');
+  for (const flagVal of ['1', '0']) {
+    const res = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-STA',
+        '-File',
+        ghostScript,
+        '-TargetPid',
+        '999999',
+        '-PromptFile',
+        path.join(os.tmpdir(), 'missing-hermes-prompt-file.utf8'),
+        '-AutoSubmit',
+        flagVal
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 45000 }
+    );
+    assert.doesNotMatch(String(res.stderr || ''), /ParameterArgumentTransformationError/i);
+    const parsed = JSON.parse(String(res.stdout || '').trim());
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.error, 'Prompt file not found.');
   }
 });

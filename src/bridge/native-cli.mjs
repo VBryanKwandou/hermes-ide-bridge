@@ -76,12 +76,13 @@ function runProcess({ exe, args, cwd, stdinText, timeoutMs, signal, parseLine, o
     let finalText = '';
     let settled = false;
 
+    const usesStdin = stdinText !== undefined && stdinText !== null;
     const child = spawn(exe, args, {
       cwd,
       env: createSubscriptionEnv(),
       shell: false,
       windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe']
+      stdio: [usesStdin ? 'pipe' : 'ignore', 'pipe', 'pipe']
     });
 
     const timeoutHandle = setTimeout(() => {
@@ -168,10 +169,10 @@ function runProcess({ exe, args, cwd, stdinText, timeoutMs, signal, parseLine, o
       }
     });
 
-    if (stdinText !== undefined && stdinText !== null) {
+    if (usesStdin && child.stdin) {
       child.stdin.write(stdinText, 'utf8');
+      child.stdin.end();
     }
-    child.stdin.end();
   });
 }
 
@@ -251,18 +252,18 @@ export async function dispatchViaNativeCli({ session, prompt, options = {}, onEv
 
   if (session.provider === 'antigravity') {
     if (!bins.agy) throw new Error('agy.exe not found on this machine.');
-    const canPassArg = prompt.length <= 6000;
-    const baseArgs = ['--print', '--output-format', 'stream-json'];
+    const formatArg = '--output-format=stream-json';
+    const baseArgs = [formatArg];
     const resumeArgs = isUuid(session.nativeSessionId)
-      ? ['--resume', session.nativeSessionId, ...baseArgs]
-      : [...baseArgs];
-    const runArgs = canPassArg ? [...resumeArgs, prompt] : resumeArgs;
+      ? [formatArg, '--resume', session.nativeSessionId]
+      : baseArgs;
+    const runArgs = [...resumeArgs, `--print=${prompt}`];
     try {
       const res = await runProcess({
         exe: bins.agy,
         args: runArgs,
         cwd,
-        stdinText: canPassArg ? null : prompt,
+        stdinText: null,
         timeoutMs,
         signal,
         parseLine: parseAgyStreamLine,
@@ -270,13 +271,12 @@ export async function dispatchViaNativeCli({ session, prompt, options = {}, onEv
       });
       return { transport: 'native-cli', reply: res.reply, exitCode: res.exitCode };
     } catch (err) {
-      if (resumeArgs[0] === '--resume' && /not found|unknown|conversation/i.test(err.message)) {
-        const fallbackArgs = canPassArg ? [...baseArgs, prompt] : baseArgs;
+      if (resumeArgs.includes('--resume') && /not found|unknown|conversation/i.test(err.message)) {
         const res = await runProcess({
           exe: bins.agy,
-          args: fallbackArgs,
+          args: [...baseArgs, `--print=${prompt}`],
           cwd,
-          stdinText: canPassArg ? null : prompt,
+          stdinText: null,
           timeoutMs,
           signal,
           parseLine: parseAgyStreamLine,
