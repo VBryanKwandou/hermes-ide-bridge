@@ -9,6 +9,13 @@ import { listActiveIdeWindows, readFileTail } from '../discovery/windows.mjs';
 
 const execFileAsync = promisify(execFile);
 
+let uiGhostChain = Promise.resolve();
+function withUiGhostLock(fn) {
+  const next = uiGhostChain.then(fn, fn);
+  uiGhostChain = next.then(() => {}, () => {});
+  return next;
+}
+
 const PROVIDER_PROCESS_NAMES = {
   antigravity: 'Antigravity IDE',
   vscode: 'Code',
@@ -98,11 +105,13 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
       autoSubmit ? '1' : '0'
     ];
 
-    const { stdout } = await execFileAsync('powershell.exe', args, {
-      timeout: 30000,
-      windowsHide: true,
-      maxBuffer: 256 * 1024
-    });
+    const { stdout } = await withUiGhostLock(() =>
+      execFileAsync('powershell.exe', args, {
+        timeout: 30000,
+        windowsHide: true,
+        maxBuffer: 256 * 1024
+      })
+    );
 
     const lastLine = String(stdout || '')
       .split(/\r?\n/)

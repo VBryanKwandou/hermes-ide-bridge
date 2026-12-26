@@ -152,3 +152,119 @@ test('ghost-type.ps1 accepts integer AutoSubmit flag without parameter binding e
     assert.equal(parsed.error, 'Prompt file not found.');
   }
 });
+
+test('HermesOrchestrator queues goals FIFO, supports edit/delete, and auto-drains on completion', async () => {
+  const session = {
+    id: 'antigravity:queue-check',
+    provider: 'antigravity',
+    providerName: 'Antigravity',
+    workspace: '',
+    verifyCmd: '',
+    transport: 'ui-ghost'
+  };
+  const registry = {
+    getSession: (id) => (id === session.id ? session : null)
+  };
+
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+  const dispatched = [];
+  const finishedRuns = [];
+
+  const orchestrator = new HermesOrchestrator(registry, {
+    persist: false,
+    dispatchFn: async ({ prompt }) => {
+      dispatched.push(prompt);
+      if (dispatched.length === 1) await firstGate;
+      return { transport: 'ui-ghost', reply: `Done ${dispatched.length}` };
+    }
+  });
+
+  const allDone = new Promise((resolve) => {
+    orchestrator.on('run_finished', (run) => {
+      finishedRuns.push(run);
+      if (finishedRuns.length === 2) resolve();
+    });
+  });
+
+  const r1 = await orchestrator.startRun({ sessionId: session.id, goal: 'goal one' });
+  assert.equal(Boolean(r1.runId), true);
+
+  const r2 = await orchestrator.startRun({ sessionId: session.id, goal: 'goal two' });
+  assert.equal(r2.queued, true);
+  const r3 = await orchestrator.startRun({ sessionId: session.id, goal: 'goal three' });
+  assert.equal(r3.queued, true);
+  assert.equal(orchestrator.getQueue(session.id).length, 2);
+
+  const edited = orchestrator.updateQueuedItem(r2.queueItem.queueId, 'goal two edited');
+  assert.equal(edited.goal, 'goal two edited');
+  assert.equal(orchestrator.removeQueuedItem(r3.queueItem.queueId), true);
+  assert.equal(orchestrator.getQueue(session.id).length, 1);
+
+  releaseFirst();
+  await allDone;
+
+  assert.equal(dispatched.length, 2);
+  assert.match(dispatched[0], /goal one/);
+  assert.match(dispatched[1], /goal two edited/);
+  assert.equal(orchestrator.getQueue(session.id).length, 0);
+});
+
+test('claude-code always sends immediately without queueing while antigravity supports queue and sendNow', async () => {
+  const claudeSession = {
+    id: 'claude-code:direct-check',
+    provider: 'claude-code',
+    providerName: 'Claude Code',
+    workspace: '',
+    verifyCmd: '',
+    transport: 'native-cli'
+  };
+  const agSession = {
+    id: 'antigravity:dual-check',
+    provider: 'antigravity',
+    providerName: 'Antigravity',
+    workspace: '',
+    verifyCmd: '',
+    transport: 'ui-ghost'
+  };
+  const map = new Map([[claudeSession.id, claudeSession], [agSession.id, agSession]]);
+  const registry = { getSession: (id) => map.get(id) || null };
+
+  const releases = [];
+  const calls = [];
+  const orchestrator = new HermesOrchestrator(registry, {
+    persist: false,
+    dispatchFn: async ({ session, prompt }) => {
+      calls.push({ id: session.id, prompt });
+      await new Promise((resolve) => releases.push(resolve));
+      return { transport: session.transport, reply: 'ok' };
+    }
+  });
+
+  const c1 = await orchestrator.startRun({ sessionId: claudeSession.id, goal: 'claude first', forceQueue: true });
+  const c2 = await orchestrator.startRun({ sessionId: claudeSession.id, goal: 'claude second' });
+  assert.equal(Boolean(c1.runId), true);
+  assert.equal(Boolean(c2.runId), true);
+  assert.equal(orchestrator.getQueue(claudeSession.id).length, 0);
+
+  const a1 = await orchestrator.startRun({ sessionId: agSession.id, goal: 'ag active' });
+  const aQ = await orchestrator.startRun({ sessionId: agSession.id, goal: 'ag queued', forceQueue: true });
+  const aNow = await orchestrator.startRun({ sessionId: agSession.id, goal: 'ag immediate', sendNow: true });
+  assert.equal(Boolean(a1.runId), true);
+  assert.equal(aQ.queued, true);
+  assert.equal(Boolean(aNow.runId), true);
+  assert.equal(orchestrator.getQueue(agSession.id).length, 1);
+
+  while (releases.length > 0) {
+    const fn = releases.shift();
+    fn();
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  await new Promise((r) => setTimeout(r, 80));
+  while (releases.length > 0) {
+    const fn = releases.shift();
+    fn();
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(orchestrator.getQueue(agSession.id).length, 0);
+});

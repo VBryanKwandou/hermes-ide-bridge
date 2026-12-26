@@ -130,7 +130,7 @@ function resolveModelToSession(registry, modelName) {
 
 export function createBridgeServer(options = {}) {
   const cfg = loadConfig();
-  const port = options.port || cfg.port || 4789;
+  const port = options.port !== undefined ? options.port : (cfg.port || 4789);
   const host = '127.0.0.1';
   const registry = options.registry || new SessionRegistry();
   const orchestrator = options.orchestrator || new HermesOrchestrator(registry);
@@ -141,7 +141,7 @@ export function createBridgeServer(options = {}) {
     sse.broadcast('sessions_updated', { sessions });
   });
 
-  for (const evt of ['run_created', 'run_stage', 'dispatch_stream', 'ghost_typing', 'verifier_output', 'run_finished']) {
+  for (const evt of ['run_created', 'run_stage', 'dispatch_stream', 'ghost_typing', 'verifier_output', 'run_finished', 'queue_updated']) {
     orchestrator.on(evt, (payload) => sse.broadcast(evt, payload));
   }
 
@@ -252,9 +252,40 @@ export function createBridgeServer(options = {}) {
           goal: body.goal,
           transport: body.transport,
           verifyCmd: body.verifyCmd,
-          guardrails: body.guardrails
+          guardrails: body.guardrails,
+          forceQueue: Boolean(body.forceQueue),
+          sendNow: Boolean(body.sendNow)
         });
         return sendJson(res, 202, run);
+      }
+
+      if (method === 'GET' && pathname === '/api/queue') {
+        const sid = url.searchParams.get('sessionId') || '';
+        return sendJson(res, 200, { sessionId: sid, queue: orchestrator.getQueue(sid) });
+      }
+
+      const queueSendMatch = pathname.match(/^\/api\/queue\/([^/]+)\/send-now$/);
+      if (method === 'POST' && queueSendMatch) {
+        const qid = decodeURIComponent(queueSendMatch[1]);
+        const started = await orchestrator.sendQueuedNow(qid);
+        if (!started) return sendJson(res, 404, { error: 'Queue item not found.' });
+        return sendJson(res, 202, started);
+      }
+
+      const queueItemMatch = pathname.match(/^\/api\/queue\/([^/]+)$/);
+      if (method === 'PATCH' && queueItemMatch) {
+        const qid = decodeURIComponent(queueItemMatch[1]);
+        const body = await readJsonBody(req);
+        const updated = orchestrator.updateQueuedItem(qid, body.goal);
+        if (!updated) return sendJson(res, 404, { error: 'Queue item not found.' });
+        return sendJson(res, 200, updated);
+      }
+
+      if (method === 'DELETE' && queueItemMatch) {
+        const qid = decodeURIComponent(queueItemMatch[1]);
+        const ok = orchestrator.removeQueuedItem(qid);
+        if (!ok) return sendJson(res, 404, { error: 'Queue item not found.' });
+        return sendJson(res, 200, { ok: true });
       }
 
       const cancelMatch = pathname.match(/^\/api\/runs\/([^/]+)\/cancel$/);

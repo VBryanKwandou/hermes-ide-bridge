@@ -76,6 +76,39 @@ test('HTTP server serves health, sessions, models, SSE, and rejects Host spoofin
     const text = new TextDecoder().decode(firstChunk.value);
     assert.ok(text.includes('event: connected'));
     await reader.cancel();
+
+    const sessRes = await fetch(`${base}/api/sessions`);
+    const sessData = await sessRes.json();
+    const queueable = (sessData.sessions || []).find((s) => s.provider !== 'claude-code');
+    if (queueable) {
+      const sid = queueable.id;
+      const qPost = await fetch(`${base}/api/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: sid, goal: 'queued check item', forceQueue: true })
+      });
+      assert.equal(qPost.status, 202);
+      const qBody = await qPost.json();
+      assert.equal(qBody.queued, true);
+      const qid = qBody.queueItem.queueId;
+
+      const qGet = await fetch(`${base}/api/queue?sessionId=${encodeURIComponent(sid)}`);
+      assert.equal(qGet.status, 200);
+      const qList = await qGet.json();
+      assert.ok(qList.queue.some((item) => item.queueId === qid));
+
+      const qPatch = await fetch(`${base}/api/queue/${encodeURIComponent(qid)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ goal: 'queued check updated' })
+      });
+      assert.equal(qPatch.status, 200);
+      const qPatched = await qPatch.json();
+      assert.equal(qPatched.goal, 'queued check updated');
+
+      const qDel = await fetch(`${base}/api/queue/${encodeURIComponent(qid)}`, { method: 'DELETE' });
+      assert.equal(qDel.status, 200);
+    }
   } finally {
     await bridge.close();
   }

@@ -2,6 +2,9 @@ const SVG_CHECK = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" s
 const SVG_CROSS = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
 const SVG_CHEV_RIGHT = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
 const SVG_CHEV_DOWN = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+const SVG_ARROW_RIGHT = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>';
+const SVG_PENCIL = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+const SVG_TRASH = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
 
 const state = {
   connected: false,
@@ -27,6 +30,9 @@ const state = {
   },
   historyBySession: {},
   runsById: {},
+  queuesBySession: {},
+  queueCollapsed: false,
+  editingQueueId: '',
   activeRunId: '',
   openTraces: {},
   ghostMirrorText: '',
@@ -66,6 +72,10 @@ function getFilteredSessions() {
   });
 }
 
+function sessionSupportsQueue(s) {
+  return Boolean(s && s.provider !== 'claude-code');
+}
+
 function getRunsForSession(sessionId) {
   return Object.values(state.runsById)
     .filter((r) => r.sessionId === sessionId)
@@ -96,10 +106,11 @@ async function apiJson(url, options = {}) {
 
 async function loadInitialData() {
   try {
-    const [cfg, sessData, runsData] = await Promise.all([
+    const [cfg, sessData, runsData, queueData] = await Promise.all([
       apiJson('/api/config'),
       apiJson('/api/sessions'),
-      apiJson('/api/runs')
+      apiJson('/api/runs'),
+      apiJson('/api/queue')
     ]);
     state.config = cfg;
     state.sessions = sessData.sessions || [];
@@ -110,6 +121,11 @@ async function loadInitialData() {
     for (const r of runsData.runs || []) {
       state.runsById[r.runId] = r;
       if (r.active) state.activeRunId = r.runId;
+    }
+    state.queuesBySession = {};
+    for (const q of queueData.queue || []) {
+      if (!state.queuesBySession[q.sessionId]) state.queuesBySession[q.sessionId] = [];
+      state.queuesBySession[q.sessionId].push(q);
     }
     renderAll();
     if (state.activeSessionId) {
@@ -187,7 +203,7 @@ async function updateConfig(patch) {
   await refreshSessions();
 }
 
-async function startHarnessRun(customGoal) {
+async function startHarnessRun(customGoal, { forceQueue = false, sendNow = false } = {}) {
   const s = getActiveSession();
   if (!s) return;
   const goal = String(customGoal ?? state.promptDraft).trim();
@@ -195,20 +211,53 @@ async function startHarnessRun(customGoal) {
   state.promptDraft = '';
   state.ghostMirrorText = '';
 
-  const run = await apiJson('/api/runs', {
+  const res = await apiJson('/api/runs', {
     method: 'POST',
     body: JSON.stringify({
       sessionId: s.id,
       goal,
       transport: s.transport || state.config.defaultTransport,
-      verifyCmd: s.verifyCmd
+      verifyCmd: s.verifyCmd,
+      forceQueue,
+      sendNow
     })
   });
-  state.runsById[run.runId] = run;
-  state.activeRunId = run.runId;
+  if (res.queued) {
+    state.queuesBySession[s.id] = res.queue || [];
+  } else {
+    state.runsById[res.runId] = res;
+    state.activeRunId = res.runId;
+  }
   renderAll();
   const stream = $('chatStream');
   if (stream) stream.scrollTop = stream.scrollHeight;
+}
+
+async function sendQueuedItemNow(queueId) {
+  const res = await apiJson(`/api/queue/${encodeURIComponent(queueId)}/send-now`, { method: 'POST' });
+  if (res && res.runId) {
+    state.runsById[res.runId] = res;
+    state.activeRunId = res.runId;
+  }
+  renderAll();
+}
+
+async function saveQueuedItemEdit(queueId, goal) {
+  const trimmed = String(goal || '').trim();
+  state.editingQueueId = '';
+  if (!trimmed) {
+    renderMainStage();
+    return;
+  }
+  await apiJson(`/api/queue/${encodeURIComponent(queueId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ goal: trimmed })
+  });
+  renderMainStage();
+}
+
+async function deleteQueuedItem(queueId) {
+  await apiJson(`/api/queue/${encodeURIComponent(queueId)}`, { method: 'DELETE' });
 }
 
 async function cancelActiveRun() {
@@ -251,6 +300,15 @@ function connectEvents() {
       } catch {}
     });
   }
+  es.addEventListener('queue_updated', (ev) => {
+    try {
+      const payload = JSON.parse(ev.data);
+      if (payload.sessionId) {
+        state.queuesBySession[payload.sessionId] = payload.queue || [];
+        renderMainStage();
+      }
+    } catch {}
+  });
   es.addEventListener('dispatch_stream', (ev) => {
     try {
       const payload = JSON.parse(ev.data);
@@ -406,9 +464,46 @@ function renderRunCard(run) {
   `;
 }
 
+function renderQueueCard(sessionId) {
+  const items = state.queuesBySession[sessionId] || [];
+  if (items.length === 0) return '';
+  return `
+    <div class="queue-card">
+      <div class="queue-hdr">
+        <div class="queue-hdr-left">
+          <strong>Queued Messages</strong>
+          <span class="queue-count">${items.length}</span>
+          <span class="queue-sub">Sends after current run finishes</span>
+        </div>
+        <button type="button" class="queue-icon-btn" data-toggle-queue title="Toggle queue">
+          ${state.queueCollapsed ? SVG_CHEV_RIGHT : SVG_CHEV_DOWN}
+        </button>
+      </div>
+      ${state.queueCollapsed ? '' : `
+        <div class="queue-list">
+          ${items.map((item) => `
+            <div class="queue-row">
+              ${state.editingQueueId === item.queueId
+                ? `<input type="text" class="queue-edit-input" data-queue-edit-input="${esc(item.queueId)}" value="${esc(item.goal)}" aria-label="Edit queued message" />`
+                : `<span class="queue-text" title="${esc(item.goal)}">${esc(item.goal)}</span>`}
+              <div class="queue-actions">
+                <button type="button" class="queue-icon-btn" data-queue-send-now="${esc(item.queueId)}" title="Send now">${SVG_ARROW_RIGHT}</button>
+                <button type="button" class="queue-icon-btn" data-queue-edit="${esc(item.queueId)}" title="Edit">${SVG_PENCIL}</button>
+                <button type="button" class="queue-icon-btn danger" data-queue-delete="${esc(item.queueId)}" title="Remove">${SVG_TRASH}</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `}
+    </div>
+  `;
+}
+
 function renderChatboxView(s) {
   const history = state.historyBySession[s.id] || [];
   const runs = getRunsForSession(s.id);
+  const canQueue = sessionSupportsQueue(s);
+  const hasActiveRun = runs.some((r) => r.active);
 
   return `
     <div class="chat-view">
@@ -446,6 +541,7 @@ function renderChatboxView(s) {
 
       <div class="composer-area">
         <div class="composer-inner">
+          ${canQueue ? renderQueueCard(s.id) : ''}
           <div class="composer-box">
             <textarea data-composer-input rows="2" aria-label="Instruction for active IDE session">${esc(state.promptDraft)}</textarea>
             <div class="composer-footer">
@@ -453,7 +549,12 @@ function renderChatboxView(s) {
                 <span class="dot ${s.isWindowOpen ? 'dot-green' : ''}"></span>
                 <span>Target: <strong>${esc(s.providerName)}</strong> (${esc(s.transport)})</span>
               </span>
-              <button data-send-prompt class="btn-solid">Send to Bridge</button>
+              <div class="composer-btns">
+                ${canQueue ? '<button type="button" data-queue-prompt class="btn-outline">Queue</button>' : ''}
+                ${canQueue && hasActiveRun
+                  ? '<button type="button" data-send-now-prompt class="btn-solid">Send Now</button>'
+                  : '<button type="button" data-send-prompt class="btn-solid">Send to Bridge</button>'}
+              </div>
             </div>
           </div>
         </div>
@@ -465,6 +566,8 @@ function renderChatboxView(s) {
 function renderSplitMirrorView(s) {
   const runs = getRunsForSession(s.id);
   const latestRun = runs[runs.length - 1] || null;
+  const canQueue = sessionSupportsQueue(s);
+  const hasActiveRun = runs.some((r) => r.active);
 
   return `
     <div class="split-view">
@@ -481,9 +584,15 @@ function renderSplitMirrorView(s) {
             ${renderRunCard(r)}
           `).join('') || '<div class="empty-state">No bridged runs yet for this session.</div>'}
         </div>
-        <div style="padding:12px 14px;border-top:1px solid var(--border);display:flex;gap:8px;background:var(--bg-canvas)">
-          <input data-composer-input type="text" value="${esc(state.promptDraft)}" aria-label="Instruct Hermes" style="flex:1;height:32px;padding:0 10px;border:1px solid var(--border-strong);border-radius:6px;background:var(--bg-elevated);outline:none;font-size:12.5px" />
-          <button data-send-prompt class="btn-solid" style="height:32px">Dispatch</button>
+        <div style="padding:10px 14px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;background:var(--bg-canvas)">
+          ${canQueue ? renderQueueCard(s.id) : ''}
+          <div style="display:flex;gap:8px">
+            <input data-composer-input type="text" value="${esc(state.promptDraft)}" aria-label="Instruct Hermes" style="flex:1;height:32px;padding:0 10px;border:1px solid var(--border-strong);border-radius:6px;background:var(--bg-elevated);outline:none;font-size:12.5px" />
+            ${canQueue ? '<button type="button" data-queue-prompt class="btn-outline" style="height:32px">Queue</button>' : ''}
+            ${canQueue && hasActiveRun
+              ? '<button type="button" data-send-now-prompt class="btn-solid" style="height:32px">Send Now</button>'
+              : '<button type="button" data-send-prompt class="btn-solid" style="height:32px">Dispatch</button>'}
+          </div>
         </div>
       </section>
 
@@ -702,6 +811,66 @@ function bindStageEvents(stage, s) {
     btn.addEventListener('click', () => {
       const inp = stage.querySelector('[data-composer-input]');
       startHarnessRun(inp ? inp.value : state.promptDraft).catch((err) => alert(err.message));
+    });
+  });
+
+  stage.querySelectorAll('[data-send-now-prompt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const inp = stage.querySelector('[data-composer-input]');
+      startHarnessRun(inp ? inp.value : state.promptDraft, { sendNow: true }).catch((err) => alert(err.message));
+    });
+  });
+
+  stage.querySelectorAll('[data-queue-prompt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const inp = stage.querySelector('[data-composer-input]');
+      startHarnessRun(inp ? inp.value : state.promptDraft, { forceQueue: true }).catch((err) => alert(err.message));
+    });
+  });
+
+  stage.querySelectorAll('[data-toggle-queue]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.queueCollapsed = !state.queueCollapsed;
+      renderMainStage();
+    });
+  });
+
+  stage.querySelectorAll('[data-queue-send-now]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sendQueuedItemNow(btn.dataset.queueSendNow).catch((err) => alert(err.message));
+    });
+  });
+
+  stage.querySelectorAll('[data-queue-edit]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.editingQueueId = btn.dataset.queueEdit;
+      renderMainStage();
+      const input = stage.querySelector(`[data-queue-edit-input="${state.editingQueueId}"]`);
+      if (input) input.focus();
+    });
+  });
+
+  stage.querySelectorAll('[data-queue-edit-input]').forEach((inp) => {
+    const qid = inp.dataset.queueEditInput;
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveQueuedItemEdit(qid, inp.value).catch((err) => alert(err.message));
+      } else if (e.key === 'Escape') {
+        state.editingQueueId = '';
+        renderMainStage();
+      }
+    });
+    inp.addEventListener('blur', () => {
+      if (state.editingQueueId === qid) {
+        saveQueuedItemEdit(qid, inp.value).catch((err) => alert(err.message));
+      }
+    });
+  });
+
+  stage.querySelectorAll('[data-queue-delete]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      deleteQueuedItem(btn.dataset.queueDelete).catch((err) => alert(err.message));
     });
   });
 

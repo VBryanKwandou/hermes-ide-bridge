@@ -6,6 +6,10 @@ import { dispatchToSession } from '../bridge/index.mjs';
 import { buildHarnessPrompt } from './prompt-builder.mjs';
 import { captureWorkspaceSnapshot, computeWorkspaceDiff, runLocalVerifier } from './verifier.mjs';
 
+export function supportsSessionQueue(provider) {
+  return provider !== 'claude-code';
+}
+
 export class HermesOrchestrator extends EventEmitter {
   constructor(registry, options = {}) {
     super();
@@ -16,6 +20,8 @@ export class HermesOrchestrator extends EventEmitter {
     this.runs = new Map();
     this.controllers = new Map();
     this.manualVerifyFlags = new Set();
+    this.queues = new Map();
+    this.activeSessionRun = new Map();
     if (this.persist) this._loadRuns();
   }
 
@@ -51,6 +57,91 @@ export class HermesOrchestrator extends EventEmitter {
     return this.runs.get(runId) || null;
   }
 
+  getQueue(sessionId = '') {
+    if (sessionId) return [...(this.queues.get(sessionId) || [])];
+    const all = [];
+    for (const list of this.queues.values()) {
+      all.push(...list);
+    }
+    all.sort((a, b) => a.createdAt - b.createdAt);
+    return all;
+  }
+
+  enqueueItem({ sessionId, goal, transport, verifyCmd, guardrails }) {
+    const cleanGoal = String(goal || '').trim();
+    if (!cleanGoal) throw new Error('Goal cannot be empty.');
+    const item = {
+      queueId: `q_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      sessionId,
+      goal: cleanGoal,
+      transport,
+      verifyCmd,
+      guardrails,
+      createdAt: Date.now()
+    };
+    if (!this.queues.has(sessionId)) this.queues.set(sessionId, []);
+    const list = this.queues.get(sessionId);
+    list.push(item);
+    this.emit('queue_updated', { sessionId, queue: [...list] });
+    return item;
+  }
+
+  updateQueuedItem(queueId, goal) {
+    const cleanGoal = String(goal || '').trim();
+    if (!cleanGoal) throw new Error('Goal cannot be empty.');
+    for (const [sessionId, list] of this.queues.entries()) {
+      const target = list.find((item) => item.queueId === queueId);
+      if (target) {
+        target.goal = cleanGoal;
+        this.emit('queue_updated', { sessionId, queue: [...list] });
+        return target;
+      }
+    }
+    return null;
+  }
+
+  removeQueuedItem(queueId) {
+    for (const [sessionId, list] of this.queues.entries()) {
+      const idx = list.findIndex((item) => item.queueId === queueId);
+      if (idx >= 0) {
+        list.splice(idx, 1);
+        this.emit('queue_updated', { sessionId, queue: [...list] });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async sendQueuedNow(queueId) {
+    let found = null;
+    for (const [sessionId, list] of this.queues.entries()) {
+      const idx = list.findIndex((item) => item.queueId === queueId);
+      if (idx >= 0) {
+        [found] = list.splice(idx, 1);
+        this.emit('queue_updated', { sessionId, queue: [...list] });
+        break;
+      }
+    }
+    if (!found) return null;
+    return this._launchRun(found, { bypassSessionLock: true });
+  }
+
+  _finishSessionRun(run) {
+    if (this.activeSessionRun.get(run.sessionId) === run.runId) {
+      this.activeSessionRun.delete(run.sessionId);
+      this._drainSessionQueue(run.sessionId);
+    }
+  }
+
+  _drainSessionQueue(sessionId) {
+    if (this.activeSessionRun.has(sessionId)) return;
+    const list = this.queues.get(sessionId);
+    if (!list || list.length === 0) return;
+    const nextItem = list.shift();
+    this.emit('queue_updated', { sessionId, queue: [...list] });
+    this._launchRun(nextItem, { bypassSessionLock: false }).catch(() => {});
+  }
+
   cancelRun(runId) {
     const ctrl = this.controllers.get(runId);
     const run = this.runs.get(runId);
@@ -66,6 +157,7 @@ export class HermesOrchestrator extends EventEmitter {
       run.statusLabel = 'Cancelled';
       run.finishedAt = Date.now();
       this._emitAndSave('run_finished', run);
+      this._finishSessionRun(run);
     }
     return true;
   }
@@ -82,7 +174,30 @@ export class HermesOrchestrator extends EventEmitter {
     this.emit(eventName, { ...run, ...extra });
   }
 
-  async startRun({ sessionId, goal, transport, verifyCmd, guardrails }) {
+  async startRun(params) {
+    const { sessionId, goal, transport, verifyCmd, guardrails, forceQueue, sendNow } = params;
+    const session = this.registry.getSession(sessionId);
+    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    const cleanGoal = String(goal || '').trim();
+    if (!cleanGoal) throw new Error('Goal cannot be empty.');
+
+    if (!supportsSessionQueue(session.provider)) {
+      return this._launchRun({ sessionId: session.id, goal: cleanGoal, transport, verifyCmd, guardrails }, { bypassSessionLock: true });
+    }
+
+    if (sendNow === true) {
+      return this._launchRun({ sessionId: session.id, goal: cleanGoal, transport, verifyCmd, guardrails }, { bypassSessionLock: true });
+    }
+
+    if (forceQueue === true || this.activeSessionRun.has(session.id)) {
+      const queueItem = this.enqueueItem({ sessionId: session.id, goal: cleanGoal, transport, verifyCmd, guardrails });
+      return { queued: true, queueItem, queue: this.getQueue(session.id) };
+    }
+
+    return this._launchRun({ sessionId: session.id, goal: cleanGoal, transport, verifyCmd, guardrails }, { bypassSessionLock: false });
+  }
+
+  async _launchRun({ sessionId, goal, transport, verifyCmd, guardrails }, { bypassSessionLock = false } = {}) {
     const session = this.registry.getSession(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
     const cleanGoal = String(goal || '').trim();
@@ -100,6 +215,9 @@ export class HermesOrchestrator extends EventEmitter {
     const runId = `run_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const controller = new AbortController();
     this.controllers.set(runId, controller);
+    if (!bypassSessionLock || !this.activeSessionRun.has(session.id)) {
+      this.activeSessionRun.set(session.id, runId);
+    }
 
     const run = {
       runId,
@@ -143,6 +261,7 @@ export class HermesOrchestrator extends EventEmitter {
       this.controllers.delete(runId);
       this.manualVerifyFlags.delete(runId);
       this._emitAndSave('run_finished', run);
+      this._finishSessionRun(run);
     });
 
     return run;
@@ -240,6 +359,7 @@ export class HermesOrchestrator extends EventEmitter {
         run.finishedAt = Date.now();
         this.controllers.delete(run.runId);
         this._emitAndSave('run_finished', run);
+        this._finishSessionRun(run);
         return;
       }
 
@@ -265,6 +385,7 @@ export class HermesOrchestrator extends EventEmitter {
       run.finishedAt = Date.now();
       this.controllers.delete(run.runId);
       this._emitAndSave('run_finished', run);
+      this._finishSessionRun(run);
       return;
     }
   }
