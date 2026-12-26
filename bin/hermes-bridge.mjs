@@ -134,7 +134,10 @@ async function main() {
     const bridge = createBridgeServer({ port });
     const addr = await bridge.start();
     const liveUrl = `http://${addr.host}:${addr.port}`;
-    console.log(`Hermes IDE Bridge listening at ${liveUrl} ($0 API mode)`);
+    console.log(`Hermes IDE Bridge listening at ${liveUrl}`);
+    console.log(`OpenAI-compatible endpoint: ${liveUrl}/v1`);
+    console.log(`Active sessions discovered: ${bridge.registry.getSessions().length}`);
+    console.log('Dashboard opened automatically. Keep this window open while using Hermes IDE Bridge.');
     launchDesktopWindow(liveUrl);
     return;
   }

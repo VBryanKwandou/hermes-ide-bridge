@@ -3,7 +3,7 @@
   var KEY_LANG = 'hermes_lang';
   var KEY_THEME = 'hermes_theme';
   var root = document.documentElement;
-  var state = { lang: 'en', shell: 'cmd', online: false };
+  var state = { lang: 'en', shell: 'cmd', online: false, manualLang: false };
 
   function pickLanguage() {
     var saved = localStorage.getItem(KEY_LANG);
@@ -23,7 +23,10 @@
 
   function applyLanguage(lang, persist) {
     state.lang = DICT[lang] ? lang : 'en';
-    if (persist) localStorage.setItem(KEY_LANG, state.lang);
+    if (persist) {
+      state.manualLang = true;
+      localStorage.setItem(KEY_LANG, state.lang);
+    }
     root.lang = state.lang;
     document.querySelectorAll('[data-i18n]').forEach(function (el) {
       el.textContent = t(el.getAttribute('data-i18n'));
@@ -149,12 +152,29 @@
     setInterval(function () { idx = (idx + 1) % nodes.length; show(idx); }, 2400);
   }
 
+  function probeGeoLanguage() {
+    if (localStorage.getItem(KEY_LANG) || state.manualLang) return;
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, 1200);
+    fetch('/api/geo', { signal: ctrl.signal, cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d || state.manualLang || localStorage.getItem(KEY_LANG)) return;
+        if (d.lang && DICT[d.lang] && d.lang !== state.lang) {
+          applyLanguage(d.lang, false);
+        }
+      })
+      .catch(function () {})
+      .then(function () { clearTimeout(timer); });
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     buildLanguageMenu();
     initTheme();
     applyLanguage(pickLanguage(), false);
     initCommandBox();
     initDiagram();
+    probeGeoLanguage();
     probeLocal();
   });
 })();
