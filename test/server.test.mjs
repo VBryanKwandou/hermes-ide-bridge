@@ -4,6 +4,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createBridgeServer } from '../src/server/http-server.mjs';
+import { SessionRegistry } from '../src/discovery/index.mjs';
+import { HermesOrchestrator } from '../src/harness/orchestrator.mjs';
 import { PROJECT_ROOT } from '../src/config.mjs';
 
 function rawGetWithHost(port, reqPath, hostHeader) {
@@ -22,7 +24,9 @@ function rawGetWithHost(port, reqPath, hostHeader) {
 }
 
 test('HTTP server serves health, sessions, models, SSE, and rejects Host spoofing and path traversal', async () => {
-  const bridge = createBridgeServer({ port: 0 });
+  const registry = new SessionRegistry();
+  const orchestrator = new HermesOrchestrator(registry, { persist: false });
+  const bridge = createBridgeServer({ port: 0, registry, orchestrator });
   const addr = await bridge.start();
   const base = `http://127.0.0.1:${addr.port}`;
 
@@ -32,6 +36,12 @@ test('HTTP server serves health, sessions, models, SSE, and rejects Host spoofin
     const health = await healthRes.json();
     assert.equal(health.ok, true);
     assert.equal(health.apiCostUsd, 0);
+
+    for (const logo of ['claude.png', 'gemini.png', 'gpt.png']) {
+      const logoRes = await fetch(`${base}/assets/logos/${logo}`);
+      assert.equal(logoRes.status, 200, `Expected ${logo} to return 200`);
+      assert.equal(logoRes.headers.get('content-type'), 'image/png', `Expected ${logo} MIME image/png`);
+    }
 
     const trustedOrigin = 'https://hermes-ide-bridge.vercel.app';
     const corsOk = await fetch(`${base}/api/health`, { headers: { Origin: trustedOrigin } });

@@ -229,8 +229,9 @@ function buildZipBundle() {
       const fp = path.join(PROJECT_ROOT, fileName);
       if (fs.existsSync(fp)) fs.copyFileSync(fp, path.join(stageDir, fileName));
     }
-    for (const dirName of ['bin', 'src', 'ui']) {
-      copyRecursive(path.join(PROJECT_ROOT, dirName), path.join(stageDir, dirName));
+    for (const dirName of ['bin', 'src', 'ui', 'vscode-relay']) {
+      const srcDir = path.join(PROJECT_ROOT, dirName);
+      if (fs.existsSync(srcDir)) copyRecursive(srcDir, path.join(stageDir, dirName));
     }
     const scriptsDest = path.join(stageDir, 'scripts');
     fs.mkdirSync(scriptsDest, { recursive: true });

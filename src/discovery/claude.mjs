@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getRuntimePaths } from '../config.mjs';
-import { readFileTail, cleanSnippet } from './windows.mjs';
+import { readFileHead, readFileTail, cleanSnippet, formatShortModel } from './windows.mjs';
 
 function extractMessageText(content) {
   if (typeof content === 'string') return content;
@@ -13,6 +13,13 @@ function extractMessageText(content) {
     }
   }
   return parts.join('\n').trim();
+}
+
+function isUsableUserPrompt(text) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  if (t.startsWith('<') || t.startsWith('Caveat:') || t.startsWith('[Request interrupted')) return false;
+  return true;
 }
 
 export async function discoverClaudeSessions(limit = 15) {
@@ -54,21 +61,51 @@ export async function discoverClaudeSessions(limit = 15) {
 
   for (const item of selected) {
     try {
+      const head = readFileHead(item.filePath, 32768);
       const tail = readFileTail(item.filePath, 131072);
-      const lines = tail.text.split('\n').filter(Boolean);
-      let sessionId = path.basename(item.filePath, '.jsonl');
+      const headLines = head.text.split('\n').filter(Boolean);
+      const tailLines = tail.text.split('\n').filter(Boolean);
+      const sessionId = path.basename(item.filePath, '.jsonl');
       let cwd = '';
       let lastActivityMs = item.mtimeMs;
       let preview = '';
       let model = '';
+      let customTitle = '';
+      let summary = '';
+      let firstUserPrompt = '';
 
-      for (let i = lines.length - 1; i >= 0; i -= 1) {
+      for (const rawLine of headLines) {
         let obj;
-        try { obj = JSON.parse(lines[i]); } catch { continue; }
+        try { obj = JSON.parse(rawLine); } catch { continue; }
         if (!obj || typeof obj !== 'object') continue;
-        if (obj.sessionId && !sessionId) sessionId = String(obj.sessionId);
+        if (obj.cwd && !cwd) cwd = String(obj.cwd);
+        if (!customTitle && obj.customTitle && typeof obj.customTitle === 'string') {
+          customTitle = obj.customTitle.trim();
+        }
+        if (!summary && obj.type === 'summary' && typeof obj.summary === 'string') {
+          summary = obj.summary.trim();
+        }
+        if (!firstUserPrompt && obj.type === 'user') {
+          const text = extractMessageText(obj.message?.content);
+          if (isUsableUserPrompt(text)) {
+            firstUserPrompt = cleanSnippet(text, 64);
+          }
+        }
+        if (customTitle && summary && firstUserPrompt && cwd) break;
+      }
+
+      for (let i = tailLines.length - 1; i >= 0; i -= 1) {
+        let obj;
+        try { obj = JSON.parse(tailLines[i]); } catch { continue; }
+        if (!obj || typeof obj !== 'object') continue;
         if (obj.cwd && !cwd) cwd = String(obj.cwd);
         if (obj.message?.model && !model) model = String(obj.message.model);
+        if (!customTitle && obj.customTitle && typeof obj.customTitle === 'string') {
+          customTitle = obj.customTitle.trim();
+        }
+        if (!summary && obj.type === 'summary' && typeof obj.summary === 'string') {
+          summary = obj.summary.trim();
+        }
 
         const ts = obj.timestamp || obj.ts;
         if (ts) {
@@ -84,11 +121,18 @@ export async function discoverClaudeSessions(limit = 15) {
             preview = cleanSnippet(text);
           }
         }
-        if (cwd && preview && model) break;
+        if (cwd && preview && model && customTitle) break;
       }
 
       const workspace = cwd || item.projectKey;
       const folderName = workspace ? path.basename(workspace) : sessionId.slice(0, 8);
+      const workspaceName = folderName || sessionId.slice(0, 6);
+      const title = customTitle
+        ? cleanSnippet(customTitle, 64)
+        : summary
+          ? cleanSnippet(summary, 64)
+          : firstUserPrompt || `${workspaceName} (${sessionId.slice(0, 6)})`;
+      const finalModel = model || 'claude';
 
       results.push({
         id: `claude-code:${sessionId}`,
@@ -97,12 +141,14 @@ export async function discoverClaudeSessions(limit = 15) {
         short: 'CC',
         kind: 'CLI',
         nativeSessionId: sessionId,
-        title: `Claude Code - ${folderName}`,
+        title,
         workspace,
+        workspaceName,
         subscription: 'Claude Sub',
-        model: model || 'claude',
+        model: finalModel,
+        modelShort: formatShortModel(finalModel),
         lastActivityMs,
-        preview: preview || `Active session in ${folderName}`,
+        preview: preview || `Active session in ${workspaceName}`,
         sourcePath: item.filePath,
         sourceSize: item.size
       });

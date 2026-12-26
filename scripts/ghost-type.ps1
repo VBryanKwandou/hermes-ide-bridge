@@ -3,7 +3,7 @@ param(
   [string]$ProcessName = "",
   [Parameter(Mandatory = $true)]
   [string]$PromptFile,
-  [ValidateSet("none", "ctrl+l", "ctrl+alt+i")]
+  [ValidateSet("none", "ctrl+l", "ctrl+alt+i", "ctrl+escape")]
   [string]$Shortcut = "none",
   [ValidateSet("paste", "keystroke")]
   [string]$TypingMode = "paste",
@@ -109,6 +109,7 @@ public static class HermesWin32 {
     public const ushort VK_V = 0x56;
     public const ushort VK_L = 0x4C;
     public const ushort VK_I = 0x49;
+    public const ushort VK_ESCAPE = 0x1B;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct INPUT {
@@ -220,7 +221,7 @@ public static class HermesWin32 {
 "@
 
 $dllDir = Join-Path $env:LOCALAPPDATA "hermes-bridge"
-$dllPath = Join-Path $dllDir "HermesWin32.v2.dll"
+$dllPath = Join-Path $dllDir "HermesWin32.v3.dll"
 $loaded = $false
 if (Test-Path -LiteralPath $dllPath) {
   try {
@@ -254,6 +255,9 @@ if ($Shortcut -eq "ctrl+l") {
 } elseif ($Shortcut -eq "ctrl+alt+i") {
   [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU), [HermesWin32]::VK_I)
   Start-Sleep -Milliseconds 220
+} elseif ($Shortcut -eq "ctrl+escape") {
+  [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_ESCAPE)
+  Start-Sleep -Milliseconds 240
 }
 
 if ($TypingMode -eq "paste") {

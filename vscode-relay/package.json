@@ -1,0 +1,17 @@
+{
+  "name": "vscode-relay",
+  "displayName": "Hermes IDE Bridge Relay",
+  "description": "Local loopback relay (127.0.0.1:4791) for Hermes IDE Bridge direct session dispatch.",
+  "version": "1.0.0",
+  "publisher": "hermes",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "categories": [
+    "Other"
+  ]
+}

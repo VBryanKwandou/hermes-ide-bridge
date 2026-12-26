@@ -4,7 +4,13 @@ import { spawn } from 'node:child_process';
 import { loadConfig, detectBinaries } from '../src/config.mjs';
 import { SessionRegistry } from '../src/discovery/index.mjs';
 import { createBridgeServer } from '../src/server/http-server.mjs';
-import { getIntegrationStatus, wireHermesConfig, wireOpenClawConfig } from '../src/install/wire.mjs';
+import {
+  getIntegrationStatus,
+  wireHermesConfig,
+  wireOpenClawConfig,
+  installVscodeRelay,
+  isVscodeRelayRunning
+} from '../src/install/wire.mjs';
 
 function parseArgs(argv) {
   const args = argv.slice(2);
@@ -94,6 +100,7 @@ async function main() {
     const healthy = await isServerHealthy(port);
     const bins = detectBinaries();
     const integrations = getIntegrationStatus({ port });
+    integrations.vscodeRelay.running = await isVscodeRelayRunning();
     const report = { daemonRunning: healthy, port, url: `http://127.0.0.1:${port}`, binaries: bins, integrations };
     if (json) {
       console.log(JSON.stringify(report, null, 2));
@@ -108,6 +115,7 @@ async function main() {
     }
     console.log(`  Hermes:   ${integrations.hermes.wired ? 'WIRED' : 'NOT WIRED'} (${integrations.hermes.configPath})`);
     console.log(`  OpenClaw: ${integrations.openclaw.wired ? 'WIRED' : 'NOT WIRED'} (${integrations.openclaw.configPath})`);
+    console.log(`  VS Relay: ${integrations.vscodeRelay.installed ? 'INSTALLED' : 'NOT INSTALLED'} / ${integrations.vscodeRelay.running ? 'RUNNING' : 'STOPPED'} (${integrations.vscodeRelay.targetDir})`);
     return;
   }
 
@@ -119,6 +127,12 @@ async function main() {
 
   if (cmd === 'wire-openclaw') {
     const res = wireOpenClawConfig({ port });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (cmd === 'wire-vscode-relay') {
+    const res = installVscodeRelay();
     console.log(JSON.stringify(res, null, 2));
     return;
   }
@@ -152,7 +166,7 @@ async function main() {
   }
 
   console.error(`Unknown command: ${cmd}`);
-  console.error('Usage: hermes-bridge <start|desktop|sessions|status|mcp|wire-hermes|wire-openclaw> [--port 4789] [--json]');
+  console.error('Usage: hermes-bridge <start|desktop|sessions|status|mcp|wire-hermes|wire-openclaw|wire-vscode-relay> [--port 4789] [--json]');
   process.exit(1);
 }
 

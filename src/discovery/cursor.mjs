@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { getRuntimePaths } from '../config.mjs';
-import { decodeWorkspaceUri, cleanSnippet } from './windows.mjs';
+import { decodeWorkspaceUri, cleanSnippet, formatShortModel } from './windows.mjs';
 
 function resolveCursorWorkspace(workspaceId) {
   if (!workspaceId || workspaceId === 'empty-window') return '';
@@ -47,7 +47,8 @@ export async function discoverCursorSessions(limit = 15) {
       try { header = JSON.parse(row.value || '{}'); } catch {}
       const workspace = resolveCursorWorkspace(row.workspaceId);
       const folderName = workspace ? path.basename(workspace) : 'Cursor';
-      const title = header.name ? String(header.name) : `Cursor - ${folderName}`;
+      const rawTitle = header.name ? String(header.name).replace(/^Cursor\s*[-–]\s*/i, '').trim() : '';
+      const title = rawTitle || `${folderName} (${String(row.composerId).slice(0, 6)})`;
       let preview = '';
 
       if (hasKv) {
@@ -73,8 +74,10 @@ export async function discoverCursorSessions(limit = 15) {
         nativeSessionId: String(row.composerId),
         title,
         workspace,
+        workspaceName: folderName,
         subscription: 'Cursor Sub',
         model: 'cursor',
+        modelShort: formatShortModel('cursor'),
         lastActivityMs: Number(row.lastUpdatedAt || row.createdAt || 0),
         preview: preview || (row.isArchived ? `Archived composer in ${folderName}` : `Composer in ${folderName}`),
         sourcePath: cursorGlobalDb,

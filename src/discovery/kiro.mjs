@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getRuntimePaths } from '../config.mjs';
-import { readFileTail, cleanSnippet } from './windows.mjs';
+import { readFileTail, cleanSnippet, formatShortModel } from './windows.mjs';
 
 function walkSessionJson(dir, depth = 0, out = []) {
   if (depth > 3 || !fs.existsSync(dir)) return out;
@@ -85,6 +85,8 @@ export async function discoverKiroSessions(limit = 15) {
       const modMs = meta.lastModifiedAt ? Date.parse(meta.lastModifiedAt) : 0;
       const lastActivityMs = Math.max(item.mtimeMs, Number.isFinite(modMs) ? modMs : 0);
       const folderName = workspace ? path.basename(workspace) : sessionId.slice(0, 8);
+      const rawTitle = meta.title ? String(meta.title).replace(/^Kiro\s*[-–]\s*/i, '').trim() : '';
+      const finalModel = meta.modelId ? String(meta.modelId) : 'kiro';
 
       results.push({
         id: `kiro:${sessionId}`,
@@ -93,10 +95,12 @@ export async function discoverKiroSessions(limit = 15) {
         short: 'KR',
         kind: meta.agentMode ? String(meta.agentMode) : 'Spec IDE',
         nativeSessionId: sessionId,
-        title: meta.title ? String(meta.title) : `Kiro - ${folderName}`,
+        title: rawTitle || `${folderName} (${sessionId.slice(0, 6)})`,
         workspace,
+        workspaceName: folderName,
         subscription: 'Kiro Sub',
-        model: meta.modelId ? String(meta.modelId) : 'kiro',
+        model: finalModel,
+        modelShort: formatShortModel(finalModel),
         lastActivityMs,
         preview: preview || `Session in ${folderName}`,
         sourcePath: fs.existsSync(messagesPath) ? messagesPath : item.filePath,

@@ -344,16 +344,51 @@ function connectEvents() {
   };
 }
 
+function getSessionLogoUrl(s) {
+  const model = String(s?.model || '').toLowerCase();
+  const provider = String(s?.provider || '').toLowerCase();
+  if (/gpt|o1|o3|o4|codex/.test(model)) return '/assets/logos/gpt.png';
+  if (/claude/.test(model)) return '/assets/logos/claude.png';
+  if (/gemini/.test(model)) return '/assets/logos/gemini.png';
+  if (provider === 'claude-code') return '/assets/logos/claude.png';
+  if (provider === 'antigravity') return '/assets/logos/gemini.png';
+  if (provider === 'cursor') return '/assets/logos/cursor.png';
+  if (provider === 'kiro') return '/assets/logos/kiro.png';
+  if (provider === 'vscode') return '/assets/logos/vscode.png';
+  return '/assets/logos/gpt.png';
+}
+
+function getSidebarWidth() {
+  const saved = Number(localStorage.getItem('hermes_sidebar_w'));
+  if (Number.isFinite(saved) && saved >= 240 && saved <= 560) return Math.round(saved);
+  return 310;
+}
+
+function applySidebarWidth(widthPx) {
+  const clamped = Math.max(240, Math.min(560, Math.round(widthPx)));
+  document.documentElement.style.setProperty('--sidebar-w', `${clamped}px`);
+  localStorage.setItem('hermes_sidebar_w', String(clamped));
+  const wideBtn = $('sidebarWideBtn');
+  if (wideBtn) {
+    const isWide = clamped >= 400;
+    wideBtn.textContent = isWide ? 'Compact' : 'Wide';
+    wideBtn.classList.toggle('active', isWide);
+  }
+}
+
 function renderChrome() {
   const filtered = getFilteredSessions();
 
   $('sessionTabs').innerHTML = state.sessions.slice(0, 8).map((s) => {
     const running = getRunsForSession(s.id).some((r) => r.active);
     const dotClass = running ? 'dot-amber' : s.isWindowOpen ? 'dot-green' : '';
+    const tabLabel = s.workspaceName || s.title || s.providerName;
+    const logoUrl = getSessionLogoUrl(s);
     return `
-      <button class="stab ${s.id === state.activeSessionId ? 'active' : ''}" data-select-session="${esc(s.id)}">
+      <button class="stab ${s.id === state.activeSessionId ? 'active' : ''}" data-select-session="${esc(s.id)}" title="${esc(s.title)}">
         <span class="dot ${dotClass}"></span>
-        <span>${esc(s.providerName)}</span>
+        <img class="stab-logo" src="${logoUrl}" alt="" />
+        <span class="stab-label">${esc(tabLabel)}</span>
         <span class="stab-ago">${esc(s.agoLabel)}</span>
       </button>
     `;
@@ -364,10 +399,12 @@ function renderChrome() {
     : filtered.map((s) => {
       const running = getRunsForSession(s.id).some((r) => r.active);
       const dotState = running ? 'running' : s.isWindowOpen ? 'open' : '';
+      const logoUrl = getSessionLogoUrl(s);
+      const metaText = [s.workspaceName, s.modelShort || s.model].filter(Boolean).join(' / ');
       return `
-        <button class="contact-item ${s.id === state.activeSessionId ? 'active' : ''}" data-select-session="${esc(s.id)}">
+        <button class="contact-item ${s.id === state.activeSessionId ? 'active' : ''}" data-select-session="${esc(s.id)}" title="${esc(s.title)}">
           <div class="avatar">
-            ${esc(s.short)}
+            <img class="avatar-img" src="${logoUrl}" alt="${esc(s.providerName)}" />
             <span class="avatar-dot ${dotState}"></span>
           </div>
           <div class="contact-info">
@@ -375,6 +412,7 @@ function renderChrome() {
               <span class="contact-name">${esc(s.title)}</span>
               <span class="contact-ago">${esc(s.agoLabel)}</span>
             </div>
+            ${metaText ? `<div class="contact-meta">${esc(metaText)}</div>` : ''}
             <div class="contact-preview">${esc(s.preview)}</div>
           </div>
         </button>
@@ -936,6 +974,13 @@ function renderIntegrationsModal() {
       </div>
       <button id="wireOpenClawBtn" class="btn-outline">${info.openclaw.wired ? 'Re-wire OpenClaw' : 'Wire OpenClaw'}</button>
     </div>
+    <div class="int-row">
+      <div>
+        <strong>VS Code Companion Relay</strong>
+        <div style="font-family:var(--font-mono);font-size:10.5px;color:var(--ink-3)">${esc(info.vscodeRelay?.targetDir || '')} (${info.vscodeRelay?.running ? 'running on 127.0.0.1:4791' : info.vscodeRelay?.installed ? 'installed, reload VS Code' : 'not installed'})</div>
+      </div>
+      <button id="wireVscodeRelayBtn" class="btn-outline">${info.vscodeRelay?.installed ? 'Reinstall Relay' : 'Install Relay'}</button>
+    </div>
     <div>
       <div style="font-family:var(--font-mono);font-size:10.5px;color:var(--ink-3);margin-bottom:6px">MCP STDIO CONFIG</div>
       <div class="code-snippet">${esc(JSON.stringify(info.mcpSnippet, null, 2))}</div>
@@ -955,6 +1000,13 @@ function renderIntegrationsModal() {
     state.integrations = await apiJson('/api/integrations/status');
     renderIntegrationsModal();
   });
+
+  $('wireVscodeRelayBtn').addEventListener('click', async () => {
+    const res = await apiJson('/api/integrations/wire', { method: 'POST', body: JSON.stringify({ target: 'vscode-relay' }) });
+    state.integrationNotice = `Installed VS Code Companion Relay at ${res.targetDir} (reload VS Code to activate port ${res.port})`;
+    state.integrations = await apiJson('/api/integrations/status');
+    renderIntegrationsModal();
+  });
 }
 
 function renderAll() {
@@ -963,6 +1015,7 @@ function renderAll() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  applySidebarWidth(getSidebarWidth());
   loadInitialData();
   connectEvents();
 
@@ -970,6 +1023,38 @@ document.addEventListener('DOMContentLoaded', () => {
     state.sidebarCollapsed = !state.sidebarCollapsed;
     $('sidebar').classList.toggle('collapsed', state.sidebarCollapsed);
   });
+
+  const wideBtn = $('sidebarWideBtn');
+  if (wideBtn) {
+    wideBtn.addEventListener('click', () => {
+      const current = getSidebarWidth();
+      applySidebarWidth(current >= 400 ? 310 : 460);
+    });
+  }
+
+  const resizer = $('sidebarResizer');
+  const sidebarEl = $('sidebar');
+  if (resizer && sidebarEl) {
+    resizer.addEventListener('pointerdown', (e) => {
+      if (state.sidebarCollapsed) return;
+      e.preventDefault();
+      resizer.classList.add('dragging');
+      sidebarEl.classList.add('resizing');
+      const startX = e.clientX;
+      const startW = sidebarEl.getBoundingClientRect().width;
+      const onMove = (ev) => {
+        applySidebarWidth(startW + (ev.clientX - startX));
+      };
+      const onUp = () => {
+        resizer.classList.remove('dragging');
+        sidebarEl.classList.remove('resizing');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+  }
 
   $('sessionSearch').addEventListener('input', (e) => {
     state.searchQuery = e.target.value;

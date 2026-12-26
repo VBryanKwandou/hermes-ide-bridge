@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getRuntimePaths, detectBinaries } from '../config.mjs';
-import { readFileTail, cleanSnippet } from './windows.mjs';
+import { readFileTail, cleanSnippet, formatShortModel } from './windows.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -80,8 +80,10 @@ export async function discoverAntigravitySessions(limit = 15) {
       nativeSessionId: cliItem.id,
       title: cliItem.title && cliItem.title !== '(untitled)' ? cliItem.title : `Session ${cliItem.id.slice(0, 8)}`,
       workspace: '',
+      workspaceName: 'Antigravity',
       subscription: 'Gemini Sub',
-      model: '',
+      model: 'gemini',
+      modelShort: formatShortModel('gemini'),
       lastActivityMs: cliItem.modifiedMs || 0,
       preview: cliItem.title || `Status: ${cliItem.status}`,
       sourcePath: '',
@@ -150,9 +152,13 @@ export async function discoverAntigravitySessions(limit = 15) {
         existing.lastActivityMs = Math.max(existing.lastActivityMs, lastActivityMs);
         existing.sourcePath = sourcePath;
         existing.sourceSize = d.size;
-        if (model) existing.model = model;
+        if (model) {
+          existing.model = model;
+          existing.modelShort = formatShortModel(model);
+        }
         if (preview) existing.preview = preview;
       } else {
+        const finalModel = model || 'gemini';
         byId.set(d.id, {
           id: `antigravity:${d.id}`,
           provider: 'antigravity',
@@ -162,8 +168,10 @@ export async function discoverAntigravitySessions(limit = 15) {
           nativeSessionId: d.id,
           title: preview ? cleanSnippet(preview, 54) : `Antigravity ${d.id.slice(0, 8)}`,
           workspace: '',
+          workspaceName: 'Antigravity',
           subscription: 'Gemini Sub',
-          model: model || 'gemini',
+          model: finalModel,
+          modelShort: formatShortModel(finalModel),
           lastActivityMs,
           preview: preview || `Transcript ${d.id.slice(0, 8)}`,
           sourcePath,

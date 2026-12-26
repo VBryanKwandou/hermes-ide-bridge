@@ -62,11 +62,17 @@ export class SessionRegistry extends EventEmitter {
       const enriched = collected.map((sess) => {
         coveredProviders.add(sess.provider);
         const providerWins = windowsByProvider.get(sess.provider) || [];
+        const wsName = sess.workspaceName || (sess.workspace ? path.basename(sess.workspace) : '');
+        const base = wsName.toLowerCase();
         let matchedWin = null;
-        if (sess.workspace) {
-          const base = path.basename(sess.workspace).toLowerCase();
-          matchedWin = providerWins.find((w) => w.title.toLowerCase().includes(base)) || providerWins[0] || null;
-        } else {
+        if (base) {
+          matchedWin = providerWins.find((w) => w.title.toLowerCase().includes(base)) || null;
+        }
+        if (!matchedWin && sess.provider === 'claude-code' && base) {
+          const vscWins = windowsByProvider.get('vscode') || [];
+          matchedWin = vscWins.find((w) => w.title.toLowerCase().includes(base)) || null;
+        }
+        if (!matchedWin) {
           matchedWin = providerWins[0] || null;
         }
 
@@ -76,9 +82,11 @@ export class SessionRegistry extends EventEmitter {
 
         return {
           ...sess,
+          workspaceName: wsName,
           isWindowOpen: Boolean(matchedWin),
           windowPid: matchedWin ? matchedWin.pid : null,
           windowTitle: matchedWin ? matchedWin.title : '',
+          windowProcess: matchedWin ? matchedWin.processName : '',
           verifyCmd: overrideVerify !== undefined ? overrideVerify : autoVerify,
           transport,
           agoLabel: formatRelativeAgo(sess.lastActivityMs, nowMs)

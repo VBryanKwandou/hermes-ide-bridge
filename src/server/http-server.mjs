@@ -8,7 +8,13 @@ import { HermesOrchestrator } from '../harness/orchestrator.mjs';
 import { dispatchToSession } from '../bridge/index.mjs';
 import { buildHarnessPrompt } from '../harness/prompt-builder.mjs';
 import { listWorkspaceFiles, readWorkspaceFileWithDiff } from '../workspace/inspector.mjs';
-import { getIntegrationStatus, wireHermesConfig, wireOpenClawConfig } from '../install/wire.mjs';
+import {
+  getIntegrationStatus,
+  wireHermesConfig,
+  wireOpenClawConfig,
+  installVscodeRelay,
+  isVscodeRelayRunning
+} from '../install/wire.mjs';
 import { SseHub } from './sse.mjs';
 
 const MIME_TYPES = {
@@ -17,7 +23,8 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml'
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png'
 };
 
 const ALLOWED_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
@@ -319,7 +326,9 @@ export function createBridgeServer(options = {}) {
 
       if (method === 'GET' && pathname === '/api/integrations/status') {
         const activePort = server.address()?.port || port;
-        return sendJson(res, 200, getIntegrationStatus({ port: activePort }));
+        const status = getIntegrationStatus({ port: activePort });
+        status.vscodeRelay.running = await isVscodeRelayRunning();
+        return sendJson(res, 200, status);
       }
 
       if (method === 'POST' && pathname === '/api/integrations/wire') {
@@ -332,6 +341,10 @@ export function createBridgeServer(options = {}) {
         }
         if (target === 'openclaw') {
           const result = wireOpenClawConfig({ port: activePort });
+          return sendJson(res, 200, result);
+        }
+        if (target === 'vscode-relay') {
+          const result = installVscodeRelay();
           return sendJson(res, 200, result);
         }
         return sendJson(res, 400, { error: 'Unknown integration target.' });

@@ -36,17 +36,37 @@ function sleep(ms, signal) {
   });
 }
 
+export async function tryVscodeRelay({ target, prompt, workspace }) {
+  try {
+    const res = await fetch('http://127.0.0.1:4791/dispatch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target, prompt, workspace: workspace || '' }),
+      signal: AbortSignal.timeout(2500)
+    });
+    if (!res.ok) return { ok: false, status: res.status };
+    const data = await res.json();
+    return data && typeof data === 'object' ? data : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
 async function resolveWindowForSession(session) {
   const wins = await listActiveIdeWindows();
-  const providerWins = wins.filter((w) => w.provider === session.provider);
   if (session.windowPid) {
-    const exact = providerWins.find((w) => w.pid === session.windowPid);
-    if (exact) return exact;
+    const exactPid = wins.find((w) => w.pid === session.windowPid);
+    if (exactPid) return exactPid;
   }
+  const providerWins = wins.filter((w) => w.provider === session.provider);
   if (session.workspace) {
     const base = path.basename(session.workspace).toLowerCase();
     const byTitle = providerWins.find((w) => w.title.toLowerCase().includes(base));
     if (byTitle) return byTitle;
+    if (session.provider === 'claude-code') {
+      const codeWin = wins.find((w) => w.provider === 'vscode' && w.title.toLowerCase().includes(base));
+      if (codeWin) return codeWin;
+    }
   }
   return providerWins[0] || null;
 }
@@ -94,7 +114,7 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
       '-TargetPid',
       String(targetWin.pid),
       '-ProcessName',
-      PROVIDER_PROCESS_NAMES[session.provider] || '',
+      targetWin.processName || PROVIDER_PROCESS_NAMES[session.provider] || '',
       '-PromptFile',
       promptFilePath,
       '-Shortcut',

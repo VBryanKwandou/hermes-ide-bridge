@@ -64,10 +64,13 @@
         <div class="sb-header">
           <div class="sb-title-row">
             <span class="sb-title">IDE Sessions</span>
-            <span class="sb-sort">
-              <span>Latest</span>
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
-            </span>
+            <div class="sb-sort-group">
+              <button id="sidebarWideBtn" class="sb-wide-btn" type="button" title="Toggle wide sidebar">Wide</button>
+              <span class="sb-sort">
+                <span>Latest</span>
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+              </span>
+            </div>
           </div>
           <div id="providerFilters" class="provider-pills">
             <button class="prov-pill active" data-provider="all">All</button>
@@ -100,6 +103,7 @@
           </div>
         </div>
       </aside>
+      <div id="sidebarResizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sessions sidebar"></div>
 
       <main id="mainStage" class="main-stage"></main>
     </div>

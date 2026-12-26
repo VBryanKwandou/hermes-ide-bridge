@@ -29,6 +29,36 @@ export function readFileTail(filePath, maxBytes = 131072) {
   }
 }
 
+export function readFileHead(filePath, maxBytes = 32768) {
+  let fd = null;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size === 0) {
+      return { text: '', size: stat.size, mtimeMs: stat.mtimeMs };
+    }
+    const readLen = Math.min(maxBytes, stat.size);
+    const buf = Buffer.alloc(readLen);
+    fd = fs.openSync(filePath, 'r');
+    const bytesRead = fs.readSync(fd, buf, 0, readLen, 0);
+    return { text: buf.toString('utf8', 0, bytesRead), size: stat.size, mtimeMs: stat.mtimeMs };
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+export function formatShortModel(model) {
+  const raw = String(model || '').trim();
+  if (!raw) return '';
+  let s = raw.replace(/^[^/]+\//, '');
+  s = s.replace(/-20\d{6}$/, '');
+  s = s.replace(/^claude-/, '');
+  s = s.replace(/^gemini-/, 'gemini-');
+  if (s.length > 22) s = `${s.slice(0, 20)}..`;
+  return s;
+}
+
 export function cleanSnippet(input, maxLen = 140) {
   if (typeof input !== 'string') return '';
   const collapsed = input.replace(/\s+/g, ' ').trim();

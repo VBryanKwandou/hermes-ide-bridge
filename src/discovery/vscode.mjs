@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getRuntimePaths } from '../config.mjs';
-import { decodeWorkspaceUri, cleanSnippet } from './windows.mjs';
+import { decodeWorkspaceUri, cleanSnippet, formatShortModel } from './windows.mjs';
 
 function extractResponseText(resp) {
   if (!resp) return '';
@@ -131,9 +131,14 @@ export async function discoverVscodeSessions(limit = 15) {
       }
 
       const lastActivityMs = Math.max(item.mtimeMs, Number(doc?.lastMessageDate || doc?.creationDate || 0));
-      const title = doc?.customTitle
-        ? String(doc.customTitle)
-        : `VS Code - ${folderName}`;
+      const rawTitle = doc?.customTitle
+        ? String(doc.customTitle).replace(/^VS Code\s*[-–]\s*/i, '').trim()
+        : '';
+      const firstReqText = reqs.length > 0 && reqs[0]?.message?.text
+        ? cleanSnippet(String(reqs[0].message.text), 64)
+        : '';
+      const title = rawTitle || firstReqText || `${folderName} (${sessionId.slice(0, 6)})`;
+      const finalModel = doc?.inputState?.selectedModel?.identifier || 'copilot';
 
       results.push({
         id: `vscode:${sessionId}`,
@@ -144,8 +149,10 @@ export async function discoverVscodeSessions(limit = 15) {
         nativeSessionId: sessionId,
         title,
         workspace: finalWorkspace,
+        workspaceName: folderName,
         subscription: doc?.responderUsername || 'GitHub Copilot',
-        model: doc?.inputState?.selectedModel?.identifier || 'copilot',
+        model: finalModel,
+        modelShort: formatShortModel(finalModel),
         lastActivityMs,
         preview: preview || `Session in ${folderName}`,
         sourcePath: item.filePath,

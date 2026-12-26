@@ -166,6 +166,40 @@ function resolveBinary(commandNames, candidatePaths) {
   return null;
 }
 
+function parseSemverParts(verStr) {
+  const m = String(verStr || '').match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return [0, 0, 0];
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function compareSemverDesc(a, b) {
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return b[i] - a[i];
+  }
+  return 0;
+}
+
+function findLatestVscodeClaudeBinary(home) {
+  const extRoot = path.join(home, '.vscode', 'extensions');
+  if (!fs.existsSync(extRoot)) return [];
+  let entries = [];
+  try {
+    entries = fs.readdirSync(extRoot, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const matches = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith('anthropic.claude-code-')) continue;
+    const binPath = path.join(extRoot, entry.name, 'resources', 'native-binary', 'claude.exe');
+    if (fs.existsSync(binPath)) {
+      matches.push({ binPath, ver: parseSemverParts(entry.name) });
+    }
+  }
+  matches.sort((a, b) => compareSemverDesc(a.ver, b.ver));
+  return matches.map((m) => m.binPath);
+}
+
 let cachedBinaries = null;
 let cachedBinariesAt = 0;
 
@@ -176,6 +210,7 @@ export function detectBinaries(force = false) {
   const { home, localAppData } = getRuntimePaths();
   cachedBinaries = {
     claude: resolveBinary(['claude.exe', 'claude'], [
+      ...findLatestVscodeClaudeBinary(home),
       path.join(home, '.local', 'bin', 'claude.exe')
     ]),
     agy: resolveBinary(['agy.exe', 'agy'], [
