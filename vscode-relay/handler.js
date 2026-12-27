@@ -1,7 +1,8 @@
 function isLoopbackHost(hostHeader, port) {
   if (!hostHeader) return true;
   const h = String(hostHeader).trim().toLowerCase();
-  return h === '127.0.0.1' || h === `127.0.0.1:${port}` || h === 'localhost' || h === `localhost:${port}`;
+  if (h === '127.0.0.1' || h === 'localhost') return true;
+  return h === `127.0.0.1:${port}` || h === `localhost:${port}` || /^127\.0\.0\.1:479\d$/.test(h) || /^localhost:479\d$/.test(h);
 }
 
 function sendJson(res, status, data) {
@@ -42,6 +43,27 @@ function findClaudeTerminal(vscode) {
   return terminals.find((t) => /claude/i.test(String(t.name || ''))) || null;
 }
 
+function getTabLabels(vscode) {
+  try {
+    const groups = (vscode.window.tabGroups && vscode.window.tabGroups.all) || [];
+    const labels = [];
+    for (const g of groups) {
+      for (const t of (g.tabs || [])) {
+        const lbl = String(t && t.label ? t.label : '').trim();
+        if (lbl) labels.push(lbl);
+        if (labels.length >= 20) return labels;
+      }
+    }
+    return labels;
+  } catch {
+    return [];
+  }
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 module.exports = async function handleRequest(req, res, ctx) {
   const { vscode, port } = ctx;
   try {
@@ -54,6 +76,7 @@ module.exports = async function handleRequest(req, res, ctx) {
     if (method === 'GET' && urlPath === '/health') {
       const terminals = (vscode.window.terminals || []).map((t) => t.name);
       const folders = (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
+      const tabLabels = getTabLabels(vscode);
       return sendJson(res, 200, {
         ok: true,
         service: 'hermes-vscode-relay',
@@ -62,7 +85,8 @@ module.exports = async function handleRequest(req, res, ctx) {
         hotReload: true,
         hasClaudeTerminal: Boolean(findClaudeTerminal(vscode)),
         terminals,
-        folders
+        folders,
+        tabLabels
       });
     }
 
@@ -91,7 +115,7 @@ module.exports = async function handleRequest(req, res, ctx) {
 
       if (target === 'claude-vscode') {
         const term = findClaudeTerminal(vscode);
-        if (term) {
+        if (term && prompt !== '__focus_only__') {
           term.sendText(prompt, true);
           return sendJson(res, 200, { ok: true, mode: 'vscode-terminal-sendText', terminal: term.name });
         }
@@ -99,11 +123,12 @@ module.exports = async function handleRequest(req, res, ctx) {
         try {
           await vscode.commands.executeCommand('claude-vscode.editor.openLast');
           focused = true;
-        } catch {}
+        } catch { }
+        await delay(120);
         try {
-          await vscode.commands.executeCommand('claude-vscode.focus');
+          await vscode.commands.executeCommand('claude-vscode.focus', 'fromElsewhere');
           focused = true;
-        } catch {}
+        } catch { }
         if (focused) {
           return sendJson(res, 200, { ok: true, mode: 'vscode-claude-focused', needsPaste: true });
         }
@@ -118,4 +143,3 @@ module.exports = async function handleRequest(req, res, ctx) {
     return sendJson(res, 500, { ok: false, error: err && err.message ? err.message : 'Relay error' });
   }
 };
-

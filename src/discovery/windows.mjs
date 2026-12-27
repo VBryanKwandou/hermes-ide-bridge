@@ -111,8 +111,55 @@ export async function listActiveIdeWindows() {
   if (cachedWindows.length > 0 && Date.now() - cachedWindowsAt < 15000) {
     return cachedWindows;
   }
-  const psScript =
-    "[System.Diagnostics.Process]::GetProcesses() | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -and $_.ProcessName -match 'Antigravity|Code|Cursor|Kiro|WindowsTerminal|claude' } | Select-Object ProcessName, Id, MainWindowTitle | ConvertTo-Json -Compress";
+  const psScript = [
+    "$src = @'",
+    "using System;",
+    "using System.Collections.Generic;",
+    "using System.Runtime.InteropServices;",
+    "using System.Text;",
+    "public static class HermesEnumWin {",
+    "  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);",
+    '  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);',
+    '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+    '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int n);',
+    '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);',
+    "  public static string[] ListAll() {",
+    "    var res = new List<string>();",
+    "    EnumWindows((h, l) => {",
+    "      if (!IsWindowVisible(h)) return true;",
+    "      var sb = new StringBuilder(512);",
+    "      int len = GetWindowText(h, sb, 512);",
+    "      if (len <= 0) return true;",
+    "      string t = sb.ToString().Trim();",
+    "      if (t.Length == 0) return true;",
+    "      uint pid;",
+    "      GetWindowThreadProcessId(h, out pid);",
+    '      res.Add(pid + "\\t" + h.ToInt64() + "\\t" + t);',
+    "      return true;",
+    "    }, IntPtr.Zero);",
+    "    return res.ToArray();",
+    "  }",
+    "}",
+    "'@",
+    '$dllDir = Join-Path $env:LOCALAPPDATA "hermes-bridge"',
+    '$dllPath = Join-Path $dllDir "HermesEnumWin.v1.dll"',
+    "$loaded = $false",
+    "if (Test-Path -LiteralPath $dllPath) { try { Add-Type -Path $dllPath -ErrorAction Stop | Out-Null; $loaded = $true } catch {} }",
+    "if (-not $loaded) { try { New-Item -ItemType Directory -Force -Path $dllDir | Out-Null; Add-Type -TypeDefinition $src -Language CSharp -OutputAssembly $dllPath -ErrorAction Stop | Out-Null; Add-Type -Path $dllPath -ErrorAction Stop | Out-Null; $loaded = $true } catch {} }",
+    "if (-not $loaded) { Add-Type -TypeDefinition $src -Language CSharp -ErrorAction Stop | Out-Null }",
+    "$pm = @{}",
+    "[System.Diagnostics.Process]::GetProcesses() | ForEach-Object { if ($_.ProcessName -match 'Antigravity|Code|Cursor|Kiro|WindowsTerminal|claude') { $pm[$_.Id] = $_.ProcessName } }",
+    "$out = @()",
+    "foreach ($row in [HermesEnumWin]::ListAll()) {",
+    "  $p = $row -split \"`t\", 3",
+    "  if ($p.Length -lt 3) { continue }",
+    "  $pidVal = [int]$p[0]",
+    "  if ($pm.ContainsKey($pidVal)) {",
+    "    $out += [PSCustomObject]@{ ProcessName = $pm[$pidVal]; Id = $pidVal; Hwnd = [long]$p[1]; MainWindowTitle = $p[2] }",
+    "  }",
+    "}",
+    "if ($out.Count -gt 0) { $out | ConvertTo-Json -Compress }"
+  ].join('\n');
   try {
     const { stdout } = await execFileAsync(
       'powershell.exe',
@@ -135,6 +182,7 @@ export async function listActiveIdeWindows() {
           provider,
           processName: String(item.ProcessName || ''),
           pid: Number(item.Id) || 0,
+          hwnd: Number(item.Hwnd) || 0,
           title: String(item.MainWindowTitle || '')
         };
       })

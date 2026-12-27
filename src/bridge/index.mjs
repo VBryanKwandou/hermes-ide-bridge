@@ -1,6 +1,6 @@
 import { detectBinaries, loadConfig } from '../config.mjs';
 import { dispatchViaNativeCli } from './native-cli.mjs';
-import { dispatchViaUiGhost, tryVscodeRelay } from './ui-ghost.mjs';
+import { dispatchViaUiGhost, tryVscodeRelay, findMatchingVscodeRelay } from './ui-ghost.mjs';
 
 export function hasNativeCli(provider) {
   const bins = detectBinaries();
@@ -27,38 +27,53 @@ export function resolveAutoTransport(session) {
 }
 
 async function dispatchClaudeViaCodeWindow({ session, prompt, options = {}, onEvent, signal }) {
-  const relayRes = await tryVscodeRelay({
-    target: 'claude-vscode',
-    prompt,
-    workspace: session.workspace
+  const matchedRelay = await findMatchingVscodeRelay({
+    workspace: session.workspace,
+    title: session.title
   });
 
-  if (relayRes.ok && relayRes.mode === 'vscode-terminal-sendText') {
-    if (onEvent) {
-      onEvent({
-        type: 'stream',
-        chunk: `Sent directly to VS Code Claude terminal (${relayRes.terminal || 'claude'}) via screen-bypass relay.\n`
-      });
+  if (matchedRelay && matchedRelay.hasClaudeTerminal) {
+    const termRes = await tryVscodeRelay({
+      relayUrl: matchedRelay.url,
+      target: 'claude-terminal',
+      prompt,
+      workspace: session.workspace,
+      title: session.title
+    });
+    if (termRes.ok && termRes.mode === 'vscode-terminal-sendText') {
+      if (onEvent) {
+        onEvent({
+          type: 'stream',
+          chunk: `Sent directly to VS Code Claude terminal (${termRes.terminal || 'claude'}) via screen-bypass relay.\n`
+        });
+      }
+      return {
+        transport: 'vscode-relay',
+        mode: termRes.mode,
+        reply: `Sent directly to VS Code Claude terminal (${termRes.terminal || 'claude'}) via screen-bypass relay.`
+      };
     }
-    return {
-      transport: 'vscode-relay',
-      mode: relayRes.mode,
-      reply: `Sent directly to VS Code Claude terminal (${relayRes.terminal || 'claude'}) via screen-bypass relay.`
-    };
   }
 
-  const shortcut = relayRes.ok && relayRes.needsPaste ? 'none' : 'ctrl+escape';
-  if (onEvent && relayRes.ok && relayRes.needsPaste) {
+  const nextOptions = { ...options, shortcut: 'alt+y' };
+  if (matchedRelay) {
+    nextOptions.postFocusUrl = `${matchedRelay.url}/dispatch`;
+    nextOptions.postFocusBody = JSON.stringify({ target: 'claude-vscode', prompt: '__focus_only__' });
+  }
+
+  if (onEvent) {
+    const targetDesc = `${session.windowTitle || 'VS Code'} (HWND ${session.windowHwnd || session.windowPid || 'auto'})`;
+    const focusDesc = matchedRelay ? `post-focus relay (${matchedRelay.url}) with Alt+Y fallback` : 'Alt+Y shortcut';
     onEvent({
       type: 'stream',
-      chunk: 'VS Code relay focused Claude Code input; pasting prompt via UI-Ghost.\n'
+      chunk: `Targeting ${targetDesc} and focusing Claude input via ${focusDesc}.\n`
     });
   }
 
   return dispatchViaUiGhost({
     session,
     prompt,
-    options: { ...options, shortcut },
+    options: nextOptions,
     onEvent,
     signal
   });
@@ -86,7 +101,12 @@ export async function dispatchToSession({ session, prompt, transport, options = 
       return dispatchClaudeViaCodeWindow({ session, prompt, options, onEvent, signal });
     }
     if (session.provider === 'vscode' && session.isWindowOpen) {
-      const relayRes = await tryVscodeRelay({ target: 'vscode-copilot', prompt, workspace: session.workspace });
+      const relayRes = await tryVscodeRelay({
+        target: 'vscode-copilot',
+        prompt,
+        workspace: session.workspace,
+        title: session.title
+      });
       if (relayRes.ok) {
         return { transport: 'vscode-relay', mode: relayRes.mode, reply: 'Opened VS Code Copilot Chat with prompt via relay.' };
       }

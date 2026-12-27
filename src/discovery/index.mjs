@@ -64,16 +64,40 @@ export class SessionRegistry extends EventEmitter {
         const providerWins = windowsByProvider.get(sess.provider) || [];
         const wsName = sess.workspaceName || (sess.workspace ? path.basename(sess.workspace) : '');
         const base = wsName.toLowerCase();
+        const titlePrefix = String(sess.title || '').slice(0, 16).trim().toLowerCase();
         let matchedWin = null;
-        if (base) {
-          matchedWin = providerWins.find((w) => w.title.toLowerCase().includes(base)) || null;
-        }
-        if (!matchedWin && sess.provider === 'claude-code' && base) {
-          const vscWins = windowsByProvider.get('vscode') || [];
-          matchedWin = vscWins.find((w) => w.title.toLowerCase().includes(base)) || null;
-        }
-        if (!matchedWin) {
-          matchedWin = providerWins[0] || null;
+
+        if (sess.provider === 'antigravity') {
+          matchedWin =
+            providerWins.find((w) => w.title.trim().toLowerCase() === 'antigravity ide') ||
+            providerWins[0] ||
+            null;
+        } else if (sess.provider === 'claude-code') {
+          if (base) {
+            matchedWin = providerWins.find((w) => w.title.toLowerCase().includes(base)) || null;
+          }
+          if (!matchedWin && providerWins.length > 0) {
+            matchedWin = providerWins[0];
+          }
+          if (!matchedWin) {
+            const vscWins = windowsByProvider.get('vscode') || [];
+            if (base) {
+              matchedWin = vscWins.find((w) => w.title.toLowerCase().includes(base)) || null;
+            }
+            if (!matchedWin && titlePrefix.length >= 6) {
+              matchedWin = vscWins.find((w) => w.title.toLowerCase().includes(titlePrefix)) || null;
+            }
+            if (!matchedWin && vscWins.length > 0) {
+              matchedWin = vscWins[0];
+            }
+          }
+        } else {
+          if (base) {
+            matchedWin = providerWins.find((w) => w.title.toLowerCase().includes(base)) || null;
+          }
+          if (!matchedWin) {
+            matchedWin = providerWins[0] || null;
+          }
         }
 
         const overrideVerify = cfg.sessionVerifyCmds[sess.id];
@@ -85,6 +109,7 @@ export class SessionRegistry extends EventEmitter {
           workspaceName: wsName,
           isWindowOpen: Boolean(matchedWin),
           windowPid: matchedWin ? matchedWin.pid : null,
+          windowHwnd: matchedWin ? (matchedWin.hwnd || null) : null,
           windowTitle: matchedWin ? matchedWin.title : '',
           windowProcess: matchedWin ? matchedWin.processName : '',
           verifyCmd: overrideVerify !== undefined ? overrideVerify : autoVerify,
@@ -116,7 +141,9 @@ export class SessionRegistry extends EventEmitter {
           sourceSize: 0,
           isWindowOpen: true,
           windowPid: win.pid,
+          windowHwnd: win.hwnd || null,
           windowTitle: win.title,
+          windowProcess: win.processName || '',
           verifyCmd: cfg.sessionVerifyCmds[sid] || '',
           transport: cfg.sessionTransports[sid] || 'ui-ghost',
           agoLabel: 'just now'

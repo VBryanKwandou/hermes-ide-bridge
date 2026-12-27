@@ -99,7 +99,7 @@ export async function discoverClaudeSessions(limit = 15) {
         try { obj = JSON.parse(tailLines[i]); } catch { continue; }
         if (!obj || typeof obj !== 'object') continue;
         if (obj.cwd && !cwd) cwd = String(obj.cwd);
-        if (obj.message?.model && !model) model = String(obj.message.model);
+        if (obj.message?.model && obj.message.model !== '<synthetic>' && !model) model = String(obj.message.model);
         if (!customTitle && obj.customTitle && typeof obj.customTitle === 'string') {
           customTitle = obj.customTitle.trim();
         }

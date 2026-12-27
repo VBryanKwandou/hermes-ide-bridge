@@ -36,9 +36,87 @@ function sleep(ms, signal) {
   });
 }
 
-export async function tryVscodeRelay({ target, prompt, workspace }) {
+function normalizeFsPath(p) {
+  return String(p || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+}
+
+export async function findMatchingVscodeRelay({ workspace, title } = {}) {
+  const ports = [];
+  for (let p = 4791; p <= 4799; p += 1) ports.push(p);
+
+  const [probeResults, wins] = await Promise.all([
+    Promise.all(
+      ports.map(async (port) => {
+        try {
+          const res = await fetch(`http://127.0.0.1:${port}/health`, {
+            signal: AbortSignal.timeout(500)
+          });
+          if (!res.ok) return null;
+          const data = await res.json();
+          if (!data || !data.ok) return null;
+          return {
+            port,
+            url: `http://127.0.0.1:${port}`,
+            folders: Array.isArray(data.folders) ? data.folders : [],
+            tabLabels: Array.isArray(data.tabLabels) ? data.tabLabels : [],
+            hasClaudeTerminal: Boolean(data.hasClaudeTerminal)
+          };
+        } catch {
+          return null;
+        }
+      })
+    ),
+    listActiveIdeWindows().catch(() => [])
+  ]);
+
+  const relays = probeResults.filter(Boolean);
+  if (relays.length === 0) return null;
+
+  const normWs = normalizeFsPath(workspace);
+  const wsBase = workspace ? path.basename(workspace).toLowerCase() : '';
+
+  if (normWs || wsBase) {
+    const byFolder = relays.find((r) =>
+      r.folders.some((f) => {
+        const nf = normalizeFsPath(f);
+        if (!nf) return false;
+        if (normWs && (nf === normWs || normWs.startsWith(`${nf}\\`) || nf.startsWith(`${normWs}\\`))) {
+          return true;
+        }
+        if (wsBase && path.basename(f).toLowerCase() === wsBase) {
+          return true;
+        }
+        return false;
+      })
+    );
+    if (byFolder) return byFolder;
+  }
+
+  const titlePrefix = String(title || '').slice(0, 16).trim().toLowerCase();
+  if (titlePrefix.length >= 6) {
+    const byTab = relays.find((r) =>
+      r.tabLabels.some((lbl) => String(lbl || '').toLowerCase().includes(titlePrefix))
+    );
+    if (byTab) return byTab;
+  }
+
+  const openVscCount = wins.filter((w) => w.provider === 'vscode').length;
+  if (relays.length === 1 && openVscCount <= 1) {
+    return relays[0];
+  }
+
+  return null;
+}
+
+export async function tryVscodeRelay({ target, prompt, workspace, title, relayUrl }) {
   try {
-    const res = await fetch('http://127.0.0.1:4791/dispatch', {
+    let url = relayUrl ? String(relayUrl).replace(/\/+$/, '') : '';
+    if (!url) {
+      const matched = await findMatchingVscodeRelay({ workspace, title });
+      if (!matched) return { ok: false };
+      url = matched.url;
+    }
+    const res = await fetch(`${url}/dispatch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ target, prompt, workspace: workspace || '' }),
@@ -54,19 +132,42 @@ export async function tryVscodeRelay({ target, prompt, workspace }) {
 
 async function resolveWindowForSession(session) {
   const wins = await listActiveIdeWindows();
-  if (session.windowPid) {
-    const exactPid = wins.find((w) => w.pid === session.windowPid);
-    if (exactPid) return exactPid;
+  if (session.windowHwnd) {
+    const exactHwnd = wins.find((w) => w.hwnd && w.hwnd === session.windowHwnd);
+    if (exactHwnd) return exactHwnd;
   }
   const providerWins = wins.filter((w) => w.provider === session.provider);
+  if (session.provider === 'antigravity') {
+    const chatWin = providerWins.find((w) => w.title.trim().toLowerCase() === 'antigravity ide');
+    if (chatWin) return chatWin;
+  }
+  if (session.provider === 'claude-code') {
+    const base = session.workspace ? path.basename(session.workspace).toLowerCase() : '';
+    const titlePrefix = String(session.title || '').slice(0, 16).trim().toLowerCase();
+    if (base) {
+      const ccMatch = providerWins.find((w) => w.title.toLowerCase().includes(base));
+      if (ccMatch) return ccMatch;
+    }
+    if (providerWins.length > 0) return providerWins[0];
+    const vscWins = wins.filter((w) => w.provider === 'vscode');
+    if (base) {
+      const byWs = vscWins.find((w) => w.title.toLowerCase().includes(base));
+      if (byWs) return byWs;
+    }
+    if (titlePrefix.length >= 6) {
+      const byTitle = vscWins.find((w) => w.title.toLowerCase().includes(titlePrefix));
+      if (byTitle) return byTitle;
+    }
+    if (vscWins.length > 0) return vscWins[0];
+  }
+  if (session.windowPid) {
+    const exactPid = providerWins.find((w) => w.pid === session.windowPid);
+    if (exactPid) return exactPid;
+  }
   if (session.workspace) {
     const base = path.basename(session.workspace).toLowerCase();
     const byTitle = providerWins.find((w) => w.title.toLowerCase().includes(base));
     if (byTitle) return byTitle;
-    if (session.provider === 'claude-code') {
-      const codeWin = wins.find((w) => w.provider === 'vscode' && w.title.toLowerCase().includes(base));
-      if (codeWin) return codeWin;
-    }
   }
   return providerWins[0] || null;
 }
@@ -116,6 +217,8 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
       ghostScript,
       '-TargetPid',
       String(targetWin.pid),
+      '-TargetHwnd',
+      String(targetWin.hwnd || 0),
       '-ProcessName',
       targetWin.processName || PROVIDER_PROCESS_NAMES[session.provider] || '',
       '-PromptFile',
@@ -127,6 +230,10 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
       '-AutoSubmit',
       autoSubmit ? '1' : '0'
     ];
+    if (options.postFocusUrl) {
+      args.push('-PostFocusUrl', String(options.postFocusUrl));
+      args.push('-PostFocusBody', String(options.postFocusBody || '{}'));
+    }
 
     let stdout = '';
     try {
