@@ -87,7 +87,10 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
   }
 
   const typingMode = options.typingMode || cfg.ghostTypingMode || 'paste';
-  const shortcut = options.shortcut || cfg.ghostShortcutMode || 'none';
+  let shortcut = options.shortcut || cfg.ghostShortcutMode || 'none';
+  if (!options.shortcut && shortcut === 'none' && session.provider === 'vscode') {
+    shortcut = 'ctrl+alt+i';
+  }
   const autoSubmit = typeof options.autoSubmit === 'boolean' ? options.autoSubmit : Boolean(cfg.ghostAutoSubmit);
 
   const preSize = session.sourcePath && fs.existsSync(session.sourcePath)
@@ -125,13 +128,36 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
       autoSubmit ? '1' : '0'
     ];
 
-    const { stdout } = await withUiGhostLock(() =>
-      execFileAsync('powershell.exe', args, {
-        timeout: 30000,
-        windowsHide: true,
-        maxBuffer: 256 * 1024
-      })
-    );
+    let stdout = '';
+    try {
+      const execRes = await withUiGhostLock(() =>
+        execFileAsync('powershell.exe', args, {
+          timeout: 45000,
+          windowsHide: true,
+          maxBuffer: 256 * 1024
+        })
+      );
+      stdout = execRes.stdout || '';
+    } catch (err) {
+      if (err && (err.killed || err.signal === 'SIGTERM')) {
+        throw new Error('UI ghost-typing timed out after 45s.');
+      }
+      const errLastLine = String(err?.stdout || '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .pop();
+      if (errLastLine) {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(errLastLine);
+        } catch {}
+        if (parsed && parsed.error) {
+          throw new Error(String(parsed.error));
+        }
+      }
+      throw new Error(String(err?.stderr || err?.message || 'UI ghost typing failed.').trim());
+    }
 
     const lastLine = String(stdout || '')
       .split(/\r?\n/)

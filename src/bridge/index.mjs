@@ -11,7 +11,7 @@ export function hasNativeCli(provider) {
   return false;
 }
 
-const GUI_FIRST_PROVIDERS = new Set(['antigravity', 'cursor', 'kiro']);
+const GUI_FIRST_PROVIDERS = new Set(['antigravity', 'vscode', 'cursor', 'kiro']);
 
 export function resolveAutoTransport(session) {
   if (!session) return 'native-cli';

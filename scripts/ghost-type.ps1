@@ -96,9 +96,25 @@ public static class HermesWin32 {
     public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
 
     [DllImport("user32.dll", SetLastError = true)]
+    public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
+    [DllImport("user32.dll")]
+    public static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
     public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
+    public const int SW_SHOW = 5;
+    public const int SW_MINIMIZE = 6;
     public const int SW_RESTORE = 9;
+    public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+    public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOSIZE = 0x0001;
+    public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint INPUT_KEYBOARD = 1;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const uint KEYEVENTF_UNICODE = 0x0004;
@@ -153,37 +169,65 @@ public static class HermesWin32 {
         public ushort wParamH;
     }
 
-    public static bool FocusWindow(IntPtr hWnd) {
+    public static uint GetForegroundPid() {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return 0;
+        uint fgPid;
+        GetWindowThreadProcessId(fg, out fgPid);
+        return fgPid;
+    }
+
+    public static bool IsTargetFocused(IntPtr hWnd, uint targetPid) {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == hWnd) return true;
+        if (fg == IntPtr.Zero || targetPid == 0) return false;
+        uint fgPid;
+        GetWindowThreadProcessId(fg, out fgPid);
+        return fgPid == targetPid;
+    }
+
+    public static bool FocusWindow(IntPtr hWnd, uint targetPid) {
         if (hWnd == IntPtr.Zero) return false;
         if (IsIconic(hWnd)) {
             ShowWindow(hWnd, SW_RESTORE);
             Thread.Sleep(140);
         }
+        if (IsTargetFocused(hWnd, targetPid)) return true;
+
+        AllowSetForegroundWindow(-1);
+        SwitchToThisWindow(hWnd, true);
+        Thread.Sleep(150);
+        if (IsTargetFocused(hWnd, targetPid)) return true;
+
         uint curThread = GetCurrentThreadId();
-        for (int attempt = 0; attempt < 4; attempt++) {
-            IntPtr fg = GetForegroundWindow();
-            if (fg == hWnd) return true;
-            uint fgPid;
-            uint fgThread = GetWindowThreadProcessId(fg, out fgPid);
-            bool attached = false;
-            if (fgThread != curThread && fgThread != 0) {
-                attached = AttachThreadInput(curThread, fgThread, true);
-            }
-            if (attempt > 0) {
-                SendKey(VK_MENU, false);
-                Thread.Sleep(15);
-                SendKey(VK_MENU, true);
-                Thread.Sleep(25);
-            }
+        uint tPid;
+        uint targetThread = GetWindowThreadProcessId(hWnd, out tPid);
+        IntPtr fg = GetForegroundWindow();
+        uint fgPid;
+        uint fgThread = GetWindowThreadProcessId(fg, out fgPid);
+        bool a1 = fgThread != 0 && fgThread != curThread && AttachThreadInput(curThread, fgThread, true);
+        bool a2 = targetThread != 0 && targetThread != curThread && AttachThreadInput(curThread, targetThread, true);
+        try {
+            SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            ShowWindow(hWnd, SW_SHOW);
             BringWindowToTop(hWnd);
             SetForegroundWindow(hWnd);
-            if (attached) {
-                AttachThreadInput(curThread, fgThread, false);
-            }
-            Thread.Sleep(140);
-            if (GetForegroundWindow() == hWnd) return true;
+        } finally {
+            if (a2) AttachThreadInput(curThread, targetThread, false);
+            if (a1) AttachThreadInput(curThread, fgThread, false);
         }
-        return GetForegroundWindow() == hWnd;
+        Thread.Sleep(150);
+        if (IsTargetFocused(hWnd, targetPid)) return true;
+
+        ShowWindow(hWnd, SW_MINIMIZE);
+        Thread.Sleep(120);
+        ShowWindow(hWnd, SW_RESTORE);
+        Thread.Sleep(160);
+        SwitchToThisWindow(hWnd, true);
+        SetForegroundWindow(hWnd);
+        Thread.Sleep(150);
+        return IsTargetFocused(hWnd, targetPid);
     }
 
     public static void SendKey(ushort vk, bool keyUp) {
@@ -221,7 +265,7 @@ public static class HermesWin32 {
 "@
 
 $dllDir = Join-Path $env:LOCALAPPDATA "hermes-bridge"
-$dllPath = Join-Path $dllDir "HermesWin32.v3.dll"
+$dllPath = Join-Path $dllDir "HermesWin32.v4.dll"
 $loaded = $false
 if (Test-Path -LiteralPath $dllPath) {
   try {
@@ -243,9 +287,18 @@ if (-not $loaded) {
 Add-Type -AssemblyName System.Windows.Forms | Out-Null
 
 $hwnd = $targetProc.MainWindowHandle
-$focused = [HermesWin32]::FocusWindow($hwnd)
+$focused = [HermesWin32]::FocusWindow($hwnd, [uint32]$targetProc.Id)
 if (-not $focused) {
-  Write-Result -Ok $false -PidValue $targetProc.Id -WindowTitle $targetProc.MainWindowTitle -Mode $TypingMode -ErrorMessage "Could not focus target IDE window."
+  try {
+    $wsh = New-Object -ComObject WScript.Shell
+    [void]$wsh.AppActivate($targetProc.Id)
+    Start-Sleep -Milliseconds 160
+    $focused = [HermesWin32]::FocusWindow($hwnd, [uint32]$targetProc.Id)
+  } catch {}
+}
+if (-not $focused) {
+  $fgPid = [HermesWin32]::GetForegroundPid()
+  Write-Result -Ok $false -PidValue $targetProc.Id -WindowTitle $targetProc.MainWindowTitle -Mode $TypingMode -ErrorMessage "Could not focus target IDE window (PID $($targetProc.Id)); foreground held by PID $fgPid."
   exit 3
 }
 

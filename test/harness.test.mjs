@@ -119,12 +119,14 @@ test('wireHermesConfig and wireOpenClawConfig create backups and preserve existi
 
 test('resolveAutoTransport routes open GUI IDEs directly to ui-ghost', () => {
   assert.equal(resolveAutoTransport({ provider: 'antigravity', isWindowOpen: true }), 'ui-ghost');
+  assert.equal(resolveAutoTransport({ provider: 'vscode', isWindowOpen: true }), 'ui-ghost');
+  assert.equal(resolveAutoTransport({ provider: 'claude-code', isWindowOpen: true, windowProcess: 'Code' }), 'ui-ghost');
   assert.equal(resolveAutoTransport({ provider: 'kiro', isWindowOpen: true }), 'ui-ghost');
   assert.equal(resolveAutoTransport({ provider: 'cursor', isWindowOpen: false }), 'ui-ghost');
   assert.equal(resolveAutoTransport({ provider: 'cursor', isWindowOpen: true }), 'ui-ghost');
 });
 
-test('ghost-type.ps1 accepts integer AutoSubmit flag without parameter binding error', () => {
+test('ghost-type.ps1 accepts integer AutoSubmit flag and reports missing window cleanly', () => {
   const ghostScript = path.join(PROJECT_ROOT, 'scripts', 'ghost-type.ps1');
   for (const flagVal of ['1', '0']) {
     const res = spawnSync(
@@ -150,6 +152,38 @@ test('ghost-type.ps1 accepts integer AutoSubmit flag without parameter binding e
     const parsed = JSON.parse(String(res.stdout || '').trim());
     assert.equal(parsed.ok, false);
     assert.equal(parsed.error, 'Prompt file not found.');
+  }
+
+  const tmpFile = path.join(os.tmpdir(), 'hermes-missing-win-check.utf8');
+  fs.writeFileSync(tmpFile, 'check', 'utf8');
+  try {
+    const res = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-STA',
+        '-File',
+        ghostScript,
+        '-TargetPid',
+        '999999',
+        '-ProcessName',
+        'NoSuchIdeProc',
+        '-PromptFile',
+        tmpFile,
+        '-AutoSubmit',
+        '0'
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 45000 }
+    );
+    assert.equal(res.status, 2);
+    const parsed = JSON.parse(String(res.stdout || '').trim());
+    assert.equal(parsed.ok, false);
+    assert.match(parsed.error, /No matching active IDE window found/i);
+  } finally {
+    try { fs.unlinkSync(tmpFile); } catch {}
   }
 });
 

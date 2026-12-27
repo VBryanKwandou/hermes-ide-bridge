@@ -108,7 +108,7 @@ let cachedWindows = [];
 let cachedWindowsAt = 0;
 
 export async function listActiveIdeWindows() {
-  if (cachedWindows.length > 0 && Date.now() - cachedWindowsAt < 10000) {
+  if (cachedWindows.length > 0 && Date.now() - cachedWindowsAt < 15000) {
     return cachedWindows;
   }
   const psScript =

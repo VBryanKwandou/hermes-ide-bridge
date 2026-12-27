@@ -40,7 +40,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   host: '127.0.0.1',
   port: 4789,
   defaultTransport: 'auto',
-  pollIntervalMs: 4000,
+  pollIntervalMs: 12000,
   ghostTypingMode: 'paste',
   ghostAutoSubmit: true,
   ghostShortcutMode: 'none',
