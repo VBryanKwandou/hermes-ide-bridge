@@ -104,6 +104,12 @@ public static class HermesWin32 {
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+    [DllImport("user32.dll")]
+    public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    [DllImport("user32.dll")]
+    public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
@@ -116,6 +122,7 @@ public static class HermesWin32 {
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint INPUT_KEYBOARD = 1;
+    public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const uint KEYEVENTF_UNICODE = 0x0004;
 
@@ -186,6 +193,19 @@ public static class HermesWin32 {
         return fgPid == targetPid;
     }
 
+    private static void TrySetForegroundWithAlt(IntPtr hWnd) {
+        keybd_event((byte)VK_MENU, 0x38, KEYEVENTF_EXTENDEDKEY, UIntPtr.Zero);
+        Thread.Sleep(20);
+        try {
+            ShowWindow(hWnd, SW_SHOW);
+            BringWindowToTop(hWnd);
+            SetForegroundWindow(hWnd);
+        } finally {
+            Thread.Sleep(20);
+            keybd_event((byte)VK_MENU, 0x38, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
+        }
+    }
+
     public static bool FocusWindow(IntPtr hWnd, uint targetPid) {
         if (hWnd == IntPtr.Zero) return false;
         if (IsIconic(hWnd)) {
@@ -196,6 +216,10 @@ public static class HermesWin32 {
 
         AllowSetForegroundWindow(-1);
         SwitchToThisWindow(hWnd, true);
+        Thread.Sleep(150);
+        if (IsTargetFocused(hWnd, targetPid)) return true;
+
+        TrySetForegroundWithAlt(hWnd);
         Thread.Sleep(150);
         if (IsTargetFocused(hWnd, targetPid)) return true;
 
@@ -220,12 +244,12 @@ public static class HermesWin32 {
         Thread.Sleep(150);
         if (IsTargetFocused(hWnd, targetPid)) return true;
 
+        SystemParametersInfo(0x2001, 0, IntPtr.Zero, 0);
         ShowWindow(hWnd, SW_MINIMIZE);
         Thread.Sleep(120);
         ShowWindow(hWnd, SW_RESTORE);
         Thread.Sleep(160);
-        SwitchToThisWindow(hWnd, true);
-        SetForegroundWindow(hWnd);
+        TrySetForegroundWithAlt(hWnd);
         Thread.Sleep(150);
         return IsTargetFocused(hWnd, targetPid);
     }
@@ -265,7 +289,7 @@ public static class HermesWin32 {
 "@
 
 $dllDir = Join-Path $env:LOCALAPPDATA "hermes-bridge"
-$dllPath = Join-Path $dllDir "HermesWin32.v4.dll"
+$dllPath = Join-Path $dllDir "HermesWin32.v5.dll"
 $loaded = $false
 if (Test-Path -LiteralPath $dllPath) {
   try {
