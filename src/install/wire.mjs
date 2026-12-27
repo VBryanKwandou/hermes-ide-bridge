@@ -61,7 +61,19 @@ export function installVscodeRelay() {
     fs.rmSync(targetDir, { recursive: true, force: true });
   }
   copyDirRecursive(sourceDir, targetDir);
-  return { ok: true, sourceDir, targetDir, port: 4791 };
+
+  let antigravityTargetDir = null;
+  const { home } = getRuntimePaths();
+  const agExtRoot = path.join(home, '.antigravity-ide', 'extensions');
+  if (fs.existsSync(agExtRoot)) {
+    antigravityTargetDir = path.join(agExtRoot, 'hermes.vscode-relay-1.0.0');
+    if (fs.existsSync(antigravityTargetDir)) {
+      fs.rmSync(antigravityTargetDir, { recursive: true, force: true });
+    }
+    copyDirRecursive(sourceDir, antigravityTargetDir);
+  }
+
+  return { ok: true, sourceDir, targetDir, antigravityTargetDir, port: 4791 };
 }
 
 export function getIntegrationStatus({ port = 4789 } = {}) {

@@ -138,8 +138,13 @@ async function resolveWindowForSession(session) {
   }
   const providerWins = wins.filter((w) => w.provider === session.provider);
   if (session.provider === 'antigravity') {
-    const chatWin = providerWins.find((w) => w.title.trim().toLowerCase() === 'antigravity ide');
-    if (chatWin) return chatWin;
+    const sortedAg = [...providerWins].sort((a, b) => {
+      const aMain = a.title.includes(' - ') ? 1 : 0;
+      const bMain = b.title.includes(' - ') ? 1 : 0;
+      if (bMain !== aMain) return bMain - aMain;
+      return (b.width || 0) - (a.width || 0);
+    });
+    if (sortedAg.length > 0) return sortedAg[0];
   }
   if (session.provider === 'claude-code') {
     const base = session.workspace ? path.basename(session.workspace).toLowerCase() : '';

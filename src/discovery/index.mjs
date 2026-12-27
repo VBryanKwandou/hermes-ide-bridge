@@ -68,10 +68,13 @@ export class SessionRegistry extends EventEmitter {
         let matchedWin = null;
 
         if (sess.provider === 'antigravity') {
-          matchedWin =
-            providerWins.find((w) => w.title.trim().toLowerCase() === 'antigravity ide') ||
-            providerWins[0] ||
-            null;
+          const sortedAg = [...providerWins].sort((a, b) => {
+            const aMain = a.title.includes(' - ') ? 1 : 0;
+            const bMain = b.title.includes(' - ') ? 1 : 0;
+            if (bMain !== aMain) return bMain - aMain;
+            return (b.width || 0) - (a.width || 0);
+          });
+          matchedWin = sortedAg[0] || null;
         } else if (sess.provider === 'claude-code') {
           if (base) {
             matchedWin = providerWins.find((w) => w.title.toLowerCase().includes(base)) || null;

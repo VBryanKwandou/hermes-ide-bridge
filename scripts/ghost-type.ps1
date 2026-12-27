@@ -60,6 +60,9 @@ public static class HermesWin32 {
     [DllImport("user32.dll")]
     public static extern bool IsWindow(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int maxCount);
 
@@ -86,9 +89,6 @@ public static class HermesWin32 {
 
     [DllImport("user32.dll")]
     public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
 
     [DllImport("user32.dll")]
     public static extern bool AllowSetForegroundWindow(int dwProcessId);
@@ -189,24 +189,8 @@ public static class HermesWin32 {
         return fgPid == targetPid;
     }
 
-    public static bool FocusWindow(IntPtr hWnd, uint targetPid, bool strictHwnd) {
-        if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return false;
-        if (IsIconic(hWnd)) {
-            ShowWindow(hWnd, SW_RESTORE);
-            Thread.Sleep(140);
-        }
-        if (IsFocused(hWnd, targetPid, strictHwnd)) return true;
-
+    public static bool TryAttachFocus(IntPtr hWnd) {
         AllowSetForegroundWindow(-1);
-        SwitchToThisWindow(hWnd, true);
-        Thread.Sleep(150);
-        if (IsFocused(hWnd, targetPid, strictHwnd)) return true;
-
-        keybd_event(VK_F15, 0, 0, UIntPtr.Zero);
-        Thread.Sleep(15);
-        keybd_event(VK_F15, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-        Thread.Sleep(15);
-
         uint curThread = GetCurrentThreadId();
         uint tPid;
         uint targetThread = GetWindowThreadProcessId(hWnd, out tPid);
@@ -216,13 +200,36 @@ public static class HermesWin32 {
         bool a1 = fgThread != 0 && fgThread != curThread && AttachThreadInput(curThread, fgThread, true);
         bool a2 = targetThread != 0 && targetThread != curThread && AttachThreadInput(curThread, targetThread, true);
         try {
-            ShowWindow(hWnd, SW_SHOW);
             BringWindowToTop(hWnd);
-            SetForegroundWindow(hWnd);
+            return SetForegroundWindow(hWnd);
         } finally {
             if (a2) AttachThreadInput(curThread, targetThread, false);
             if (a1) AttachThreadInput(curThread, fgThread, false);
         }
+    }
+
+    public static bool FocusWindow(IntPtr hWnd, uint targetPid, bool strictHwnd) {
+        if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return false;
+        if (IsIconic(hWnd)) {
+            ShowWindow(hWnd, SW_RESTORE);
+            Thread.Sleep(140);
+        }
+        if (!IsWindowVisible(hWnd)) {
+            ShowWindow(hWnd, SW_SHOW);
+            Thread.Sleep(100);
+        }
+        if (IsFocused(hWnd, targetPid, strictHwnd)) return true;
+
+        TryAttachFocus(hWnd);
+        Thread.Sleep(150);
+        if (IsFocused(hWnd, targetPid, strictHwnd)) return true;
+
+        keybd_event(VK_F15, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(15);
+        keybd_event(VK_F15, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        Thread.Sleep(15);
+
+        TryAttachFocus(hWnd);
         Thread.Sleep(150);
         return IsFocused(hWnd, targetPid, strictHwnd);
     }
@@ -262,7 +269,7 @@ public static class HermesWin32 {
 "@
 
 $dllDir = Join-Path $env:LOCALAPPDATA "hermes-bridge"
-$dllPath = Join-Path $dllDir "HermesWin32.v6.dll"
+$dllPath = Join-Path $dllDir "HermesWin32.v7.dll"
 $loaded = $false
 if (Test-Path -LiteralPath $dllPath) {
   try {
@@ -414,6 +421,10 @@ if ($TypingMode -eq "paste") {
     Start-Sleep -Milliseconds 25
     [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
   }
+}
+
+if (-not [HermesWin32]::IsWindowVisible($hwnd)) {
+  [void][HermesWin32]::ShowWindow($hwnd, [HermesWin32]::SW_SHOW)
 }
 
 Write-Result -Ok $true -PidValue $resolvedPid -HwndValue $hwnd.ToInt64() -WindowTitle $winTitle -Mode $TypingMode -CharsSent $promptText.Length -RelayFocused $relayFocused

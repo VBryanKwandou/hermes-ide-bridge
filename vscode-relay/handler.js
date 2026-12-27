@@ -113,6 +113,24 @@ module.exports = async function handleRequest(req, res, ctx) {
         return sendJson(res, 200, { ok: true, mode: 'vscode-chat-open' });
       }
 
+      if (target === 'antigravity-focus') {
+        let focused = false;
+        try {
+          await vscode.commands.executeCommand('antigravity.panel.focus');
+          focused = true;
+        } catch {}
+        if (!focused) {
+          try {
+            await vscode.commands.executeCommand('antigravity.toggleChatFocus');
+            focused = true;
+          } catch {}
+        }
+        if (focused) {
+          return sendJson(res, 200, { ok: true, mode: 'antigravity-panel-focused', needsPaste: true });
+        }
+        return sendJson(res, 404, { ok: false, error: 'Antigravity panel command unavailable.' });
+      }
+
       if (target === 'claude-vscode') {
         const term = findClaudeTerminal(vscode);
         if (term && prompt !== '__focus_only__') {

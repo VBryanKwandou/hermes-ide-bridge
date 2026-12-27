@@ -126,10 +126,12 @@ test('resolveAutoTransport routes open GUI IDEs directly to ui-ghost', () => {
   assert.equal(resolveAutoTransport({ provider: 'cursor', isWindowOpen: true }), 'ui-ghost');
 });
 
-test('ghost-type.ps1 accepts integer AutoSubmit, TargetHwnd, alt+y, contains zero SW_MINIMIZE, and reports missing window cleanly', () => {
+test('ghost-type.ps1 accepts integer AutoSubmit, TargetHwnd, alt+y, contains zero SW_MINIMIZE/SwitchToThisWindow, has IsWindowVisible guard, and reports missing window cleanly', () => {
   const ghostScript = path.join(PROJECT_ROOT, 'scripts', 'ghost-type.ps1');
   const scriptSrc = fs.readFileSync(ghostScript, 'utf8');
   assert.doesNotMatch(scriptSrc, /SW_MINIMIZE/);
+  assert.doesNotMatch(scriptSrc, /SwitchToThisWindow/);
+  assert.match(scriptSrc, /IsWindowVisible/);
   for (const flagVal of ['1', '0']) {
     const res = spawnSync(
       'powershell.exe',
