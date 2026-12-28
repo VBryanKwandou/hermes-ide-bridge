@@ -104,9 +104,6 @@ export function installVscodeRelay() {
   if (!fs.existsSync(sourceDir)) {
     throw new Error(`VS Code relay source directory missing at ${sourceDir}`);
   }
-  if (fs.existsSync(targetDir)) {
-    fs.rmSync(targetDir, { recursive: true, force: true });
-  }
   copyDirRecursive(sourceDir, targetDir);
 
   let antigravityTargetDir = null;
@@ -114,9 +111,6 @@ export function installVscodeRelay() {
   const agExtRoot = path.join(home, '.antigravity-ide', 'extensions');
   if (fs.existsSync(agExtRoot)) {
     antigravityTargetDir = path.join(agExtRoot, 'hermes.vscode-relay-1.0.0');
-    if (fs.existsSync(antigravityTargetDir)) {
-      fs.rmSync(antigravityTargetDir, { recursive: true, force: true });
-    }
     copyDirRecursive(sourceDir, antigravityTargetDir);
   }
 

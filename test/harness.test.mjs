@@ -195,6 +195,12 @@ test('ghost-type.ps1 accepts integer AutoSubmit, TargetHwnd, TargetKind, Session
   assert.match(scriptSrc, /InvokePattern/);
   assert.match(scriptSrc, /Send message/);
   assert.match(scriptSrc, /Toggle Chat/);
+  assert.match(scriptSrc, /EnablePerMonitorDpi/);
+  assert.match(scriptSrc, /ClickPhysicalPoint/);
+  assert.match(scriptSrc, /HermesWin32\.v9\.dll/);
+  const relaySrc = fs.readFileSync(path.join(PROJECT_ROOT, 'vscode-relay', 'handler.js'), 'utf8');
+  assert.match(relaySrc, /activateMatchingTab/);
+  assert.match(relaySrc, /isPartialQuery/);
   const claudeDiscSrc = fs.readFileSync(path.join(PROJECT_ROOT, 'src', 'discovery', 'claude.mjs'), 'utf8');
   assert.match(claudeDiscSrc, /obj\.aiTitle/);
   for (const flagVal of ['1', '0']) {

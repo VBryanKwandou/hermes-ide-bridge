@@ -64,6 +64,115 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function normalizeTitle(text) {
+  if (!text) return '';
+  return String(text)
+    .toLowerCase()
+    .replace(/\u2026/g, ' ')
+    .replace(/\.\.\./g, ' ')
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function titlesMatch(aText, bText) {
+  const a = normalizeTitle(aText);
+  const b = normalizeTitle(bText);
+  if (!a || !b) return false;
+  const minLen = Math.min(a.length, b.length);
+  if (minLen >= 10 && a.slice(0, 10) === b.slice(0, 10)) return true;
+  if (minLen >= 8 && (a.includes(b) || b.includes(a))) return true;
+  const wordsA = [...new Set(a.split(' ').filter((w) => w.length >= 4))];
+  const wordsB = new Set(b.split(' ').filter((w) => w.length >= 4));
+  let shared = 0;
+  for (const w of wordsA) {
+    if (wordsB.has(w)) shared += 1;
+  }
+  return shared >= 2;
+}
+
+const FOCUS_GROUP_CMDS = [
+  'workbench.action.focusFirstEditorGroup',
+  'workbench.action.focusSecondEditorGroup',
+  'workbench.action.focusThirdEditorGroup',
+  'workbench.action.focusFourthEditorGroup',
+  'workbench.action.focusFifthEditorGroup',
+  'workbench.action.focusSixthEditorGroup',
+  'workbench.action.focusSeventhEditorGroup',
+  'workbench.action.focusEighthEditorGroup'
+];
+
+async function activateMatchingTab(vscode, sessionTitle) {
+  const clean = String(sessionTitle || '').trim();
+  if (!clean) return { matched: false, label: '' };
+  const groups = (vscode.window.tabGroups && vscode.window.tabGroups.all) || [];
+  let targetGroupIdx = -1;
+  let targetGroup = null;
+  let targetTabIdx = -1;
+  let targetTabLabel = '';
+
+  for (let gi = 0; gi < groups.length; gi += 1) {
+    const g = groups[gi];
+    const tabs = g.tabs || [];
+    for (let ti = 0; ti < tabs.length; ti += 1) {
+      const lbl = String(tabs[ti] && tabs[ti].label ? tabs[ti].label : '').trim();
+      if (lbl && titlesMatch(lbl, clean)) {
+        targetGroupIdx = gi;
+        targetGroup = g;
+        targetTabIdx = ti;
+        targetTabLabel = lbl;
+        break;
+      }
+    }
+    if (targetGroup) break;
+  }
+
+  if (!targetGroup) return { matched: false, label: '' };
+
+  try {
+    if (!targetGroup.isActive) {
+      if (targetGroupIdx >= 0 && targetGroupIdx < FOCUS_GROUP_CMDS.length) {
+        await vscode.commands.executeCommand(FOCUS_GROUP_CMDS[targetGroupIdx]);
+        await delay(60);
+      }
+      for (let step = 0; step < 24; step += 1) {
+        const cur = vscode.window.tabGroups.activeTabGroup;
+        if (cur && cur.viewColumn === targetGroup.viewColumn) break;
+        await vscode.commands.executeCommand('workbench.action.focusNextGroup');
+        await delay(45);
+      }
+    }
+  } catch {}
+
+  try {
+    const activeGroup = vscode.window.tabGroups.activeTabGroup;
+    const activeLbl = String(activeGroup && activeGroup.activeTab ? activeGroup.activeTab.label : '').trim();
+    if (!titlesMatch(activeLbl, clean)) {
+      try {
+        await vscode.commands.executeCommand('workbench.action.openEditorAtIndex', targetTabIdx);
+        await delay(80);
+      } catch {}
+      const afterOpen = vscode.window.tabGroups.activeTabGroup;
+      const afterLbl = String(afterOpen && afterOpen.activeTab ? afterOpen.activeTab.label : '').trim();
+      if (!titlesMatch(afterLbl, clean)) {
+        const count = (afterOpen && afterOpen.tabs ? afterOpen.tabs.length : 0);
+        for (let step = 0; step < count; step += 1) {
+          await vscode.commands.executeCommand('workbench.action.nextEditorInGroup');
+          await delay(50);
+          const curLbl = String(
+            vscode.window.tabGroups.activeTabGroup && vscode.window.tabGroups.activeTabGroup.activeTab
+              ? vscode.window.tabGroups.activeTabGroup.activeTab.label
+              : ''
+          ).trim();
+          if (titlesMatch(curLbl, clean)) break;
+        }
+      }
+    }
+  } catch {}
+
+  return { matched: true, label: targetTabLabel };
+}
+
 module.exports = async function handleRequest(req, res, ctx) {
   const { vscode, port } = ctx;
   try {
@@ -109,7 +218,7 @@ module.exports = async function handleRequest(req, res, ctx) {
       }
 
       if (target === 'vscode-copilot') {
-        await vscode.commands.executeCommand('workbench.action.chat.open', { query: prompt });
+        await vscode.commands.executeCommand('workbench.action.chat.open', { query: prompt, isPartialQuery: false });
         return sendJson(res, 200, { ok: true, mode: 'vscode-chat-open' });
       }
 
@@ -137,18 +246,34 @@ module.exports = async function handleRequest(req, res, ctx) {
           term.sendText(prompt, true);
           return sendJson(res, 200, { ok: true, mode: 'vscode-terminal-sendText', terminal: term.name });
         }
+        const sessionTitle = typeof body.sessionTitle === 'string' ? body.sessionTitle.trim() : '';
+        const tabRes = await activateMatchingTab(vscode, sessionTitle);
         let focused = false;
-        try {
-          await vscode.commands.executeCommand('claude-vscode.editor.openLast');
-          focused = true;
-        } catch { }
-        await delay(120);
-        try {
-          await vscode.commands.executeCommand('claude-vscode.focus', 'fromElsewhere');
-          focused = true;
-        } catch { }
-        if (focused) {
-          return sendJson(res, 200, { ok: true, mode: 'vscode-claude-focused', needsPaste: true });
+        if (tabRes.matched) {
+          await delay(120);
+          try {
+            await vscode.commands.executeCommand('claude-vscode.focus', 'fromElsewhere');
+            focused = true;
+          } catch { }
+        } else {
+          try {
+            await vscode.commands.executeCommand('claude-vscode.editor.openLast');
+            focused = true;
+          } catch { }
+          await delay(120);
+          try {
+            await vscode.commands.executeCommand('claude-vscode.focus', 'fromElsewhere');
+            focused = true;
+          } catch { }
+        }
+        if (focused || tabRes.matched) {
+          return sendJson(res, 200, {
+            ok: true,
+            mode: 'vscode-claude-focused',
+            needsPaste: true,
+            tabMatched: tabRes.matched,
+            matchedTab: tabRes.label
+          });
         }
         return sendJson(res, 404, { ok: false, error: 'Claude Code VS Code command unavailable.' });
       }

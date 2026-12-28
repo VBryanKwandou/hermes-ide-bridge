@@ -106,11 +106,78 @@ public static class HermesWin32 {
     [DllImport("user32.dll", SetLastError = true)]
     public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetCursorPos(int X, int Y);
+
     public const int SW_SHOW = 5;
     public const int SW_RESTORE = 9;
+    public const uint INPUT_MOUSE = 0;
     public const uint INPUT_KEYBOARD = 1;
+    public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    public const uint MOUSEEVENTF_LEFTUP = 0x0004;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const uint KEYEVENTF_UNICODE = 0x0004;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT {
+        public int X;
+        public int Y;
+    }
+
+    public static void EnablePerMonitorDpi() {
+        try {
+            if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) {
+                SetProcessDPIAware();
+            }
+        } catch {
+            try { SetProcessDPIAware(); } catch {}
+        }
+    }
+
+    public static bool ClickPhysicalPoint(IntPtr expectedHwnd, int x, int y) {
+        if (expectedHwnd == IntPtr.Zero) return false;
+        if (GetForegroundWindow() != expectedHwnd) return false;
+        int vx = GetSystemMetrics(76);
+        int vy = GetSystemMetrics(77);
+        int vw = GetSystemMetrics(78);
+        int vh = GetSystemMetrics(79);
+        if (vw <= 0 || vh <= 0) return false;
+        if (x < vx || x >= (vx + vw) || y < vy || y >= (vy + vh)) return false;
+
+        POINT oldPos;
+        bool hasOld = GetCursorPos(out oldPos);
+        if (!SetCursorPos(x, y)) return false;
+        Thread.Sleep(25);
+
+        INPUT down = new INPUT();
+        down.type = INPUT_MOUSE;
+        down.U.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        INPUT up = new INPUT();
+        up.type = INPUT_MOUSE;
+        up.U.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+
+        SendInput(1, new INPUT[] { down }, Marshal.SizeOf(typeof(INPUT)));
+        Thread.Sleep(20);
+        SendInput(1, new INPUT[] { up }, Marshal.SizeOf(typeof(INPUT)));
+        Thread.Sleep(45);
+
+        if (hasOld) {
+            SetCursorPos(oldPos.X, oldPos.Y);
+        }
+        return true;
+    }
 
     public const ushort VK_CONTROL = 0x11;
     public const ushort VK_SHIFT = 0x10;
@@ -278,7 +345,7 @@ public static class HermesWin32 {
 "@
 
 $dllDir = Join-Path $env:LOCALAPPDATA "hermes-bridge"
-$dllPath = Join-Path $dllDir "HermesWin32.v8.dll"
+$dllPath = Join-Path $dllDir "HermesWin32.v9.dll"
 $loaded = $false
 if (Test-Path -LiteralPath $dllPath) {
   try {
@@ -297,6 +364,7 @@ if (-not $loaded) {
 if (-not $loaded) {
   Add-Type -TypeDefinition $source -Language CSharp -ErrorAction SilentlyContinue | Out-Null
 }
+[HermesWin32]::EnablePerMonitorDpi()
 Add-Type -AssemblyName System.Windows.Forms | Out-Null
 
 $uiaReady = $false
@@ -327,6 +395,32 @@ function Invoke-UiaButton($Button) {
     }
   } catch {}
   return $false
+}
+
+function Click-UiaElementCenter($El, [IntPtr]$WinHwnd, $UiaRoot) {
+  if ($null -eq $El -or $WinHwnd -eq [IntPtr]::Zero) { return $false }
+  try {
+    $r = $El.Current.BoundingRectangle
+    if ([double]::IsInfinity($r.X) -or [double]::IsInfinity($r.Y) -or [double]::IsNaN($r.Width) -or [double]::IsNaN($r.Height)) {
+      return $false
+    }
+    if ($r.Width -lt 10 -or $r.Height -lt 10) { return $false }
+    $cx = [int][Math]::Round($r.X + ($r.Width / 2.0))
+    $cy = [int][Math]::Round($r.Y + ($r.Height / 2.0))
+    if ($null -ne $UiaRoot) {
+      try {
+        $wr = $UiaRoot.Current.BoundingRectangle
+        if (-not [double]::IsInfinity($wr.X) -and -not [double]::IsInfinity($wr.Y) -and $wr.Width -gt 0 -and $wr.Height -gt 0) {
+          if ($cx -lt $wr.X -or $cx -gt ($wr.X + $wr.Width) -or $cy -lt $wr.Y -or $cy -gt ($wr.Y + $wr.Height)) {
+            return $false
+          }
+        }
+      } catch {}
+    }
+    return [HermesWin32]::ClickPhysicalPoint($WinHwnd, $cx, $cy)
+  } catch {
+    return $false
+  }
 }
 
 function Normalize-MatchText([string]$Text) {
@@ -675,6 +769,7 @@ $relayFocused = $false
 $uiaTarget = ""
 $submittedVia = ""
 $handledByUia = $false
+$fatalPasteError = ""
 
 $needsClipboard = ($TypingMode -eq "paste") -or ($Shortcut -eq "vscode-claude-palette")
 $hadText = $false
@@ -698,7 +793,13 @@ try {
       $edit = Find-ClaudeDesktopEdit $uiaRoot
     }
     if ($null -ne $edit) {
-      $edit.SetFocus()
+      $cdFocused = $false
+      try { $cdFocused = [bool]$edit.Current.HasKeyboardFocus } catch {}
+      if (-not $cdFocused) {
+        [void](Click-UiaElementCenter $edit $hwnd $uiaRoot)
+        Start-Sleep -Milliseconds 100
+      }
+      try { $edit.SetFocus() } catch {}
       Start-Sleep -Milliseconds 140
       $uiaTarget = "claude-desktop:" + [string]$edit.Current.Name
       Send-PromptPayload $promptText $TypingMode
@@ -728,14 +829,25 @@ try {
       $handledByUia = $true
     }
   } elseif ($TargetKind -eq "claude-vscode" -and $null -ne $uiaRoot) {
+    if (-not [string]::IsNullOrWhiteSpace($PostFocusUrl)) {
+      try {
+        $bodyToSend = if ([string]::IsNullOrWhiteSpace($PostFocusBody)) { "{}" } else { $PostFocusBody }
+        $resp = Invoke-RestMethod -Uri $PostFocusUrl -Method Post -ContentType "application/json" -Body $bodyToSend -TimeoutSec 3 -ErrorAction Stop
+        if ($resp -and $resp.ok) {
+          $relayFocused = $true
+          Start-Sleep -Milliseconds 280
+        }
+      } catch {}
+    }
+
     $match = Find-ClaudeVscodeFrameMatch $uiaRoot $SessionTitle
     if ($null -eq $match) {
-      Start-Sleep -Milliseconds 220
+      Start-Sleep -Milliseconds 200
       $match = Find-ClaudeVscodeFrameMatch $uiaRoot $SessionTitle
     }
     if ($null -ne $match -and $match.unmatched -and -not [string]::IsNullOrWhiteSpace($SessionTitle)) {
       if (Select-VscodeTabByTitle $uiaRoot $SessionTitle) {
-        Start-Sleep -Milliseconds 380
+        Start-Sleep -Milliseconds 350
         $retry = Find-ClaudeVscodeFrameMatch $uiaRoot $SessionTitle
         if ($null -ne $retry -and -not $retry.unmatched) {
           $match = $retry
@@ -759,63 +871,103 @@ try {
     if ($null -ne $chosen) {
       $frame = $chosen.frame
       $edit = $chosen.edit
-      $edit.SetFocus()
-      Start-Sleep -Milliseconds 140
-      $hasFocus = $false
-      try { $hasFocus = [bool]$edit.Current.HasKeyboardFocus } catch {}
-      if (-not $hasFocus) {
-        if (-not [string]::IsNullOrWhiteSpace($PostFocusUrl)) {
+      $uiaTarget = "claude-vscode:" + [string]$chosen.name
+
+      $clicked = Click-UiaElementCenter $edit $hwnd $uiaRoot
+      if ($clicked) {
+        Start-Sleep -Milliseconds 120
+      }
+      try { $edit.SetFocus() } catch {}
+      Start-Sleep -Milliseconds 80
+      if (-not $clicked -and -not $relayFocused) {
+        [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_Y)
+        Start-Sleep -Milliseconds 280
+      }
+
+      Send-PromptPayload $promptText $TypingMode
+      Start-Sleep -Milliseconds 340
+
+      $sendBtn = $null
+      $pastedOk = $false
+      for ($poll = 0; $poll -lt 6; $poll++) {
+        $candBtn = Find-ClaudeVscodeSendButton $frame
+        if ($null -ne $candBtn) {
           try {
-            $bodyToSend = if ([string]::IsNullOrWhiteSpace($PostFocusBody)) { "{}" } else { $PostFocusBody }
-            $resp = Invoke-RestMethod -Uri $PostFocusUrl -Method Post -ContentType "application/json" -Body $bodyToSend -TimeoutSec 2 -ErrorAction Stop
-            if ($resp -and $resp.ok) {
-              $relayFocused = $true
-              Start-Sleep -Milliseconds 260
+            if ($candBtn.Current.IsEnabled) {
+              $sendBtn = $candBtn
+              $pastedOk = $true
+              break
             }
           } catch {}
         }
-        if (-not $relayFocused) {
-          [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_Y)
-          Start-Sleep -Milliseconds 260
+        if (Test-EditHasPromptSnippet $edit $promptText) {
+          $pastedOk = $true
+          break
         }
+        Start-Sleep -Milliseconds 100
       }
-      $uiaTarget = "claude-vscode:" + [string]$chosen.name
-      Send-PromptPayload $promptText $TypingMode
-      Start-Sleep -Milliseconds 320
-      if ($AutoSubmit -ne 0) {
-        $sendBtn = $null
+
+      if (-not $pastedOk) {
+        $retryClicked = Click-UiaElementCenter $edit $hwnd $uiaRoot
+        if (-not $retryClicked) {
+          if (-not [string]::IsNullOrWhiteSpace($PostFocusUrl)) {
+            try {
+              $bodyToSend = if ([string]::IsNullOrWhiteSpace($PostFocusBody)) { "{}" } else { $PostFocusBody }
+              $resp = Invoke-RestMethod -Uri $PostFocusUrl -Method Post -ContentType "application/json" -Body $bodyToSend -TimeoutSec 3 -ErrorAction Stop
+              if ($resp -and $resp.ok) { $relayFocused = $true }
+            } catch {}
+          } else {
+            [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_Y)
+          }
+        }
+        Start-Sleep -Milliseconds 180
+        Send-PromptPayload $promptText $TypingMode
+        Start-Sleep -Milliseconds 380
         for ($poll = 0; $poll -lt 6; $poll++) {
           $candBtn = Find-ClaudeVscodeSendButton $frame
           if ($null -ne $candBtn) {
             try {
               if ($candBtn.Current.IsEnabled) {
                 $sendBtn = $candBtn
+                $pastedOk = $true
                 break
               }
             } catch {}
           }
+          if (Test-EditHasPromptSnippet $edit $promptText) {
+            $pastedOk = $true
+            break
+          }
           Start-Sleep -Milliseconds 100
         }
+      }
+
+      if (-not $pastedOk) {
+        $fatalPasteError = "Prompt did not enter target conversation ($uiaTarget); Send message button remained disabled."
+        $handledByUia = $true
+      } elseif ($AutoSubmit -ne 0) {
         if ($null -ne $sendBtn -and (Invoke-UiaButton $sendBtn)) {
           $submittedVia = "uia-invoke"
-          Start-Sleep -Milliseconds 380
+          Start-Sleep -Milliseconds 420
           $stillBtn = Find-ClaudeVscodeSendButton $frame
           if ($null -ne $stillBtn) {
             try {
               if ($stillBtn.Current.IsEnabled) {
                 Send-EnterKey
                 $submittedVia = "uia-invoke+enter"
-                Start-Sleep -Milliseconds 240
+                Start-Sleep -Milliseconds 320
               }
             } catch {}
           }
         } else {
           Send-EnterKey
           $submittedVia = "enter"
-          Start-Sleep -Milliseconds 240
+          Start-Sleep -Milliseconds 320
         }
+        $handledByUia = $true
+      } else {
+        $handledByUia = $true
       }
-      $handledByUia = $true
     }
   } elseif ($TargetKind -eq "vscode-copilot" -and $null -ne $uiaRoot) {
     $chatEdit = Find-CopilotChatEdit $uiaRoot
@@ -841,14 +993,27 @@ try {
       }
     }
     if ($null -ne $chatEdit) {
-      $chatEdit.SetFocus()
-      Start-Sleep -Milliseconds 140
       $uiaTarget = "vscode-copilot:" + [string]$chatEdit.Current.Name
+      [void](Click-UiaElementCenter $chatEdit $hwnd $uiaRoot)
+      Start-Sleep -Milliseconds 120
+      try { $chatEdit.SetFocus() } catch {}
+      Start-Sleep -Milliseconds 80
       Send-PromptPayload $promptText $TypingMode
-      Start-Sleep -Milliseconds 320
-      if ($AutoSubmit -ne 0) {
-        $sendBtn = Find-CopilotSendButton $uiaRoot
-        if ($null -ne $sendBtn -and (Invoke-UiaButton $sendBtn)) {
+      Start-Sleep -Milliseconds 340
+      $copilotSend = Find-CopilotSendButton $uiaRoot
+      $copilotPasted = ($null -ne $copilotSend) -or (Test-EditHasPromptSnippet $chatEdit $promptText)
+      if (-not $copilotPasted) {
+        [void](Click-UiaElementCenter $chatEdit $hwnd $uiaRoot)
+        Start-Sleep -Milliseconds 150
+        Send-PromptPayload $promptText $TypingMode
+        Start-Sleep -Milliseconds 360
+        $copilotSend = Find-CopilotSendButton $uiaRoot
+        $copilotPasted = ($null -ne $copilotSend) -or (Test-EditHasPromptSnippet $chatEdit $promptText)
+      }
+      if (-not $copilotPasted) {
+        $fatalPasteError = "Prompt did not enter target VS Code Copilot chatbox ($uiaTarget)."
+      } elseif ($AutoSubmit -ne 0) {
+        if ($null -ne $copilotSend -and (Invoke-UiaButton $copilotSend)) {
           $submittedVia = "uia-invoke"
           Start-Sleep -Milliseconds 350
           if (Test-EditHasPromptSnippet $chatEdit $promptText) {
@@ -932,6 +1097,11 @@ try {
 
 if (-not [HermesWin32]::IsWindowVisible($hwnd)) {
   [void][HermesWin32]::ShowWindow($hwnd, [HermesWin32]::SW_SHOW)
+}
+
+if (-not [string]::IsNullOrEmpty($fatalPasteError)) {
+  Write-Result -Ok $false -PidValue $resolvedPid -HwndValue $hwnd.ToInt64() -WindowTitle $winTitle -Mode $TypingMode -RelayFocused $relayFocused -UiaTarget $uiaTarget -ErrorMessage $fatalPasteError
+  exit 4
 }
 
 Write-Result -Ok $true -PidValue $resolvedPid -HwndValue $hwnd.ToInt64() -WindowTitle $winTitle -Mode $TypingMode -CharsSent $promptText.Length -RelayFocused $relayFocused -UiaTarget $uiaTarget -SubmittedVia $submittedVia

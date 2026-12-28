@@ -63,7 +63,12 @@ async function dispatchClaudeViaCodeWindow({ session, prompt, options = {}, onEv
   };
   if (matchedRelay) {
     nextOptions.postFocusUrl = `${matchedRelay.url}/dispatch`;
-    nextOptions.postFocusBody = JSON.stringify({ target: 'claude-vscode', prompt: '__focus_only__' });
+    nextOptions.postFocusBody = JSON.stringify({
+      target: 'claude-vscode',
+      prompt: '__focus_only__',
+      sessionTitle: session.title || '',
+      sessionId: session.nativeSessionId || ''
+    });
   }
 
   if (onEvent) {
