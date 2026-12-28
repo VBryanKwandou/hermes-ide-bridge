@@ -89,6 +89,29 @@ export function mapProcessToProvider(processName) {
   return null;
 }
 
+export function matchClaudeWindow(sess, providerWins = [], vscWins = []) {
+  const wsName = sess?.workspaceName || (sess?.workspace ? sess.workspace.split(/[\\/]/).filter(Boolean).pop() : '');
+  const base = String(wsName || '').toLowerCase();
+  const titlePrefix = String(sess?.title || '').slice(0, 16).trim().toLowerCase();
+
+  if (base) {
+    const vscByWs = vscWins.find((w) => String(w.title || '').toLowerCase().includes(base));
+    if (vscByWs) return vscByWs;
+  }
+  if (titlePrefix.length >= 6) {
+    const vscByTitle = vscWins.find((w) => String(w.title || '').toLowerCase().includes(titlePrefix));
+    if (vscByTitle) return vscByTitle;
+  }
+  if (base) {
+    const provByWs = providerWins.find((w) => String(w.title || '').toLowerCase().includes(base));
+    if (provByWs) return provByWs;
+  }
+  if (vscWins.length > 0) return vscWins[0];
+  const termWin = providerWins.find((w) => String(w.processName || '').toLowerCase() === 'windowsterminal');
+  if (termWin) return termWin;
+  return providerWins[0] || null;
+}
+
 export function decodeWorkspaceUri(uri) {
   if (!uri || typeof uri !== 'string') return '';
   if (!uri.startsWith('file://')) return uri;

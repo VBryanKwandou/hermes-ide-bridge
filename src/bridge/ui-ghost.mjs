@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getRuntimePaths, loadConfig } from '../config.mjs';
-import { listActiveIdeWindows, readFileTail } from '../discovery/windows.mjs';
+import { listActiveIdeWindows, readFileTail, matchClaudeWindow } from '../discovery/windows.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -147,23 +147,9 @@ async function resolveWindowForSession(session) {
     if (sortedAg.length > 0) return sortedAg[0];
   }
   if (session.provider === 'claude-code') {
-    const base = session.workspace ? path.basename(session.workspace).toLowerCase() : '';
-    const titlePrefix = String(session.title || '').slice(0, 16).trim().toLowerCase();
-    if (base) {
-      const ccMatch = providerWins.find((w) => w.title.toLowerCase().includes(base));
-      if (ccMatch) return ccMatch;
-    }
-    if (providerWins.length > 0) return providerWins[0];
     const vscWins = wins.filter((w) => w.provider === 'vscode');
-    if (base) {
-      const byWs = vscWins.find((w) => w.title.toLowerCase().includes(base));
-      if (byWs) return byWs;
-    }
-    if (titlePrefix.length >= 6) {
-      const byTitle = vscWins.find((w) => w.title.toLowerCase().includes(titlePrefix));
-      if (byTitle) return byTitle;
-    }
-    if (vscWins.length > 0) return vscWins[0];
+    const matched = matchClaudeWindow(session, providerWins, vscWins);
+    if (matched) return matched;
   }
   if (session.windowPid) {
     const exactPid = providerWins.find((w) => w.pid === session.windowPid);

@@ -8,6 +8,7 @@ import { HermesOrchestrator } from '../src/harness/orchestrator.mjs';
 import { createSubscriptionEnv } from '../src/bridge/native-cli.mjs';
 import { resolveAutoTransport } from '../src/bridge/index.mjs';
 import { wireHermesConfig, wireOpenClawConfig } from '../src/install/wire.mjs';
+import { matchClaudeWindow } from '../src/discovery/windows.mjs';
 import { PROJECT_ROOT } from '../src/config.mjs';
 
 test('createSubscriptionEnv strips paid API key environment variables', () => {
@@ -115,6 +116,26 @@ test('wireHermesConfig and wireOpenClawConfig create backups and preserve existi
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('matchClaudeWindow prioritizes matching VS Code window over Claude Desktop', () => {
+  const providerWins = [
+    { provider: 'claude-code', processName: 'claude', pid: 32508, hwnd: 2558986, title: 'Greeting - Claude' }
+  ];
+  const vscWins = [
+    { provider: 'vscode', processName: 'Code', pid: 20016, hwnd: 3212750, title: 'Audit livestreamer affil. - AlterCast - Visual Studio Code' },
+    { provider: 'vscode', processName: 'Code', pid: 20016, hwnd: 656844, title: 'Penerimaan skripsi semes. - SKRIPSI JUDUL AGENTIC STARTUP - Visual Studio Code' }
+  ];
+
+  const alterSess = { workspaceName: 'AlterCast', title: 'AlterCast (987be9)' };
+  const alterWin = matchClaudeWindow(alterSess, providerWins, vscWins);
+  assert.equal(alterWin.hwnd, 3212750);
+  assert.equal(alterWin.processName, 'Code');
+
+  const forkedSess = { workspaceName: 'Download', title: 'BUAT NOVEL + ANIMASI' };
+  const forkedWin = matchClaudeWindow(forkedSess, providerWins, vscWins);
+  assert.equal(forkedWin.processName, 'Code');
+  assert.notEqual(forkedWin.hwnd, 2558986);
 });
 
 test('resolveAutoTransport routes open GUI IDEs directly to ui-ghost', () => {

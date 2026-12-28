@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { loadConfig } from '../config.mjs';
 import { detectDefaultVerifyCmd } from '../harness/verifier.mjs';
-import { listActiveIdeWindows, formatRelativeAgo } from './windows.mjs';
+import { listActiveIdeWindows, formatRelativeAgo, matchClaudeWindow } from './windows.mjs';
 import { discoverClaudeSessions, loadClaudeHistory } from './claude.mjs';
 import { discoverAntigravitySessions, loadAntigravityHistory } from './antigravity.mjs';
 import { discoverVscodeSessions, loadVscodeHistory } from './vscode.mjs';
@@ -64,7 +64,6 @@ export class SessionRegistry extends EventEmitter {
         const providerWins = windowsByProvider.get(sess.provider) || [];
         const wsName = sess.workspaceName || (sess.workspace ? path.basename(sess.workspace) : '');
         const base = wsName.toLowerCase();
-        const titlePrefix = String(sess.title || '').slice(0, 16).trim().toLowerCase();
         let matchedWin = null;
 
         if (sess.provider === 'antigravity') {
@@ -76,24 +75,8 @@ export class SessionRegistry extends EventEmitter {
           });
           matchedWin = sortedAg[0] || null;
         } else if (sess.provider === 'claude-code') {
-          if (base) {
-            matchedWin = providerWins.find((w) => w.title.toLowerCase().includes(base)) || null;
-          }
-          if (!matchedWin && providerWins.length > 0) {
-            matchedWin = providerWins[0];
-          }
-          if (!matchedWin) {
-            const vscWins = windowsByProvider.get('vscode') || [];
-            if (base) {
-              matchedWin = vscWins.find((w) => w.title.toLowerCase().includes(base)) || null;
-            }
-            if (!matchedWin && titlePrefix.length >= 6) {
-              matchedWin = vscWins.find((w) => w.title.toLowerCase().includes(titlePrefix)) || null;
-            }
-            if (!matchedWin && vscWins.length > 0) {
-              matchedWin = vscWins[0];
-            }
-          }
+          const vscWins = windowsByProvider.get('vscode') || [];
+          matchedWin = matchClaudeWindow({ ...sess, workspaceName: wsName }, providerWins, vscWins);
         } else {
           if (base) {
             matchedWin = providerWins.find((w) => w.title.toLowerCase().includes(base)) || null;
