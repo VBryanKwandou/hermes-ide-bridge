@@ -4,7 +4,7 @@ param(
   [string]$ProcessName = "",
   [Parameter(Mandatory = $true)]
   [string]$PromptFile,
-  [ValidateSet("none", "ctrl+l", "ctrl+alt+i", "ctrl+escape", "alt+y")]
+  [ValidateSet("none", "ctrl+l", "ctrl+alt+i", "ctrl+escape", "alt+y", "vscode-claude-palette")]
   [string]$Shortcut = "none",
   [ValidateSet("paste", "keystroke")]
   [string]$TypingMode = "paste",
@@ -106,11 +106,13 @@ public static class HermesWin32 {
     public const uint KEYEVENTF_UNICODE = 0x0004;
 
     public const ushort VK_CONTROL = 0x11;
+    public const ushort VK_SHIFT = 0x10;
     public const ushort VK_MENU = 0x12;
     public const ushort VK_RETURN = 0x0D;
     public const ushort VK_V = 0x56;
     public const ushort VK_L = 0x4C;
     public const ushort VK_I = 0x49;
+    public const ushort VK_P = 0x50;
     public const ushort VK_Y = 0x59;
     public const ushort VK_ESCAPE = 0x1B;
     public const byte VK_F15 = 0x7E;
@@ -269,7 +271,7 @@ public static class HermesWin32 {
 "@
 
 $dllDir = Join-Path $env:LOCALAPPDATA "hermes-bridge"
-$dllPath = Join-Path $dllDir "HermesWin32.v7.dll"
+$dllPath = Join-Path $dllDir "HermesWin32.v8.dll"
 $loaded = $false
 if (Test-Path -LiteralPath $dllPath) {
   try {
@@ -356,44 +358,79 @@ if (-not [string]::IsNullOrWhiteSpace($PostFocusUrl)) {
   } catch {}
 }
 
-if (-not $relayFocused) {
-  if ($Shortcut -eq "ctrl+l") {
-    [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_L)
-    Start-Sleep -Milliseconds 180
-  } elseif ($Shortcut -eq "ctrl+alt+i") {
-    [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU), [HermesWin32]::VK_I)
-    Start-Sleep -Milliseconds 240
-  } elseif ($Shortcut -eq "ctrl+escape") {
-    [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_ESCAPE)
-    Start-Sleep -Milliseconds 240
-  } elseif ($Shortcut -eq "alt+y") {
-    [HermesWin32]::SendChord(@([HermesWin32]::VK_MENU), [HermesWin32]::VK_Y)
-    Start-Sleep -Milliseconds 420
-  }
-}
-
-if ($TypingMode -eq "paste") {
-  $hadText = $false
-  $previousText = ""
+$needsClipboard = ($TypingMode -eq "paste") -or ((-not $relayFocused) -and ($Shortcut -eq "vscode-claude-palette"))
+$hadText = $false
+$previousText = ""
+if ($needsClipboard) {
   try {
     if ([System.Windows.Forms.Clipboard]::ContainsText()) {
       $hadText = $true
       $previousText = [System.Windows.Forms.Clipboard]::GetText()
     }
   } catch {}
+}
 
-  try {
+try {
+  if (-not $relayFocused) {
+    if ($Shortcut -eq "ctrl+l") {
+      [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_L)
+      Start-Sleep -Milliseconds 180
+    } elseif ($Shortcut -eq "ctrl+alt+i") {
+      [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU), [HermesWin32]::VK_I)
+      Start-Sleep -Milliseconds 240
+    } elseif ($Shortcut -eq "ctrl+escape") {
+      [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_ESCAPE)
+      Start-Sleep -Milliseconds 240
+    } elseif ($Shortcut -eq "alt+y") {
+      [HermesWin32]::SendChord(@([HermesWin32]::VK_MENU), [HermesWin32]::VK_Y)
+      Start-Sleep -Milliseconds 420
+    } elseif ($Shortcut -eq "vscode-claude-palette") {
+      [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_P)
+      Start-Sleep -Milliseconds 300
+      [System.Windows.Forms.Clipboard]::SetText("Claude Code: Focus Input")
+      Start-Sleep -Milliseconds 80
+      [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_V)
+      Start-Sleep -Milliseconds 260
+      [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
+      Start-Sleep -Milliseconds 25
+      [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
+      Start-Sleep -Milliseconds 550
+    }
+  }
+
+  if ($TypingMode -eq "paste") {
     [System.Windows.Forms.Clipboard]::SetText($promptText)
     Start-Sleep -Milliseconds 90
     [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_V)
-    Start-Sleep -Milliseconds 220
+    Start-Sleep -Milliseconds 240
     if ($AutoSubmit -ne 0) {
       [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
       Start-Sleep -Milliseconds 25
       [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
     }
-    Start-Sleep -Milliseconds 250
-  } finally {
+    Start-Sleep -Milliseconds 280
+  } else {
+    $normalized = $promptText -replace "`r`n", "`n"
+    foreach ($ch in $normalized.ToCharArray()) {
+      if ($ch -eq "`n") {
+        [HermesWin32]::SendKey(0x10, $false)
+        [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
+        [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
+        [HermesWin32]::SendKey(0x10, $true)
+      } else {
+        [HermesWin32]::SendUnicodeChar($ch)
+      }
+      Start-Sleep -Milliseconds 6
+    }
+    if ($AutoSubmit -ne 0) {
+      Start-Sleep -Milliseconds 100
+      [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
+      Start-Sleep -Milliseconds 25
+      [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
+    }
+  }
+} finally {
+  if ($needsClipboard) {
     try {
       if ($hadText) {
         [System.Windows.Forms.Clipboard]::SetText($previousText)
@@ -401,25 +438,6 @@ if ($TypingMode -eq "paste") {
         [System.Windows.Forms.Clipboard]::Clear()
       }
     } catch {}
-  }
-} else {
-  $normalized = $promptText -replace "`r`n", "`n"
-  foreach ($ch in $normalized.ToCharArray()) {
-    if ($ch -eq "`n") {
-      [HermesWin32]::SendKey(0x10, $false)
-      [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
-      [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
-      [HermesWin32]::SendKey(0x10, $true)
-    } else {
-      [HermesWin32]::SendUnicodeChar($ch)
-    }
-    Start-Sleep -Milliseconds 6
-  }
-  if ($AutoSubmit -ne 0) {
-    Start-Sleep -Milliseconds 100
-    [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
-    Start-Sleep -Milliseconds 25
-    [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
   }
 }
 
