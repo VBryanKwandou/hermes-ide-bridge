@@ -73,7 +73,17 @@ function getFilteredSessions() {
 }
 
 function sessionSupportsQueue(s) {
-  return Boolean(s && s.provider !== 'claude-code');
+  return Boolean(s && s.provider !== 'claude-code' && s.provider !== 'claude-desktop');
+}
+
+function getHostLabel(s) {
+  if (!s) return '';
+  if (s.provider === 'claude-desktop') return 'Claude App';
+  if (s.provider === 'claude-code' && s.windowProcess === 'Code') return 'Claude Code (VS Code)';
+  if (s.provider === 'claude-code') return 'Claude Code';
+  if (s.provider === 'vscode') return 'VS Code Copilot';
+  if (s.provider === 'antigravity') return 'Antigravity';
+  return s.providerName || s.provider || '';
 }
 
 function getRunsForSession(sessionId) {
@@ -347,6 +357,8 @@ function connectEvents() {
 function getSessionLogoUrl(s) {
   const model = String(s?.model || '').toLowerCase();
   const provider = String(s?.provider || '').toLowerCase();
+  if (provider === 'vscode') return '/assets/logos/vscode.png';
+  if (provider === 'claude-desktop') return '/assets/logos/claude.png';
   if (/gpt|o1|o3|o4|codex/.test(model)) return '/assets/logos/gpt.png';
   if (/claude/.test(model)) return '/assets/logos/claude.png';
   if (/gemini/.test(model)) return '/assets/logos/gemini.png';
@@ -354,7 +366,6 @@ function getSessionLogoUrl(s) {
   if (provider === 'antigravity') return '/assets/logos/gemini.png';
   if (provider === 'cursor') return '/assets/logos/cursor.png';
   if (provider === 'kiro') return '/assets/logos/kiro.png';
-  if (provider === 'vscode') return '/assets/logos/vscode.png';
   return '/assets/logos/gpt.png';
 }
 
@@ -400,7 +411,15 @@ function renderChrome() {
       const running = getRunsForSession(s.id).some((r) => r.active);
       const dotState = running ? 'running' : s.isWindowOpen ? 'open' : '';
       const logoUrl = getSessionLogoUrl(s);
-      const metaText = [s.workspaceName, s.modelShort || s.model].filter(Boolean).join(' / ');
+      let metaPrefix = s.workspaceName || '';
+      if (s.provider === 'claude-desktop') {
+        metaPrefix = 'Claude App';
+      } else if (s.provider === 'claude-code' && s.windowProcess === 'Code') {
+        metaPrefix = s.workspaceName ? `VS Code: ${s.workspaceName}` : 'VS Code';
+      } else if (s.provider === 'vscode') {
+        metaPrefix = s.workspaceName ? `VS Code Copilot: ${s.workspaceName}` : 'VS Code Copilot';
+      }
+      const metaText = [metaPrefix, s.modelShort || s.model].filter(Boolean).join(' / ');
       return `
         <button class="contact-item ${s.id === state.activeSessionId ? 'active' : ''}" data-select-session="${esc(s.id)}" title="${esc(s.title)}">
           <div class="avatar">
@@ -585,7 +604,7 @@ function renderChatboxView(s) {
             <div class="composer-footer">
               <span class="target-pill">
                 <span class="dot ${s.isWindowOpen ? 'dot-green' : ''}"></span>
-                <span>Target: <strong>${esc(s.providerName)}</strong> (${esc(s.transport)})</span>
+                <span>Target: <strong>${esc(getHostLabel(s))}</strong>${s.windowTitle ? ` - ${esc(s.windowTitle)}` : ''} (${esc(s.transport)})</span>
               </span>
               <div class="composer-btns">
                 ${canQueue ? '<button type="button" data-queue-prompt class="btn-outline">Queue</button>' : ''}
@@ -636,7 +655,7 @@ function renderSplitMirrorView(s) {
 
       <section class="split-pane split-right">
         <div class="split-hdr">
-          <span style="font-family:var(--font-mono);font-size:12px">${esc(s.providerName)} - Live Mirror</span>
+          <span style="font-family:var(--font-mono);font-size:12px">${esc(getHostLabel(s))} - Live Mirror${s.windowTitle ? ` (${esc(s.windowTitle)})` : ''}</span>
           <span style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:${s.isWindowOpen ? 'var(--sem-green-text)' : 'var(--ink-3)'}">
             <span class="dot ${latestRun?.active ? 'dot-amber' : s.isWindowOpen ? 'dot-green' : ''}"></span>
             <span>${s.isWindowOpen ? `PID ${s.windowPid}` : 'Window closed'}</span>

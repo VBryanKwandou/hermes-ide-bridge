@@ -25,7 +25,10 @@ function rawGetWithHost(port, reqPath, hostHeader) {
 
 test('HTTP server serves health, sessions, models, SSE, and rejects Host spoofing and path traversal', async () => {
   const registry = new SessionRegistry();
-  const orchestrator = new HermesOrchestrator(registry, { persist: false });
+  const orchestrator = new HermesOrchestrator(registry, {
+    persist: false,
+    dispatchFn: async () => ({ transport: 'ui-ghost', reply: 'ok' })
+  });
   const bridge = createBridgeServer({ port: 0, registry, orchestrator });
   const addr = await bridge.start();
   const base = `http://127.0.0.1:${addr.port}`;
@@ -66,6 +69,7 @@ test('HTTP server serves health, sessions, models, SSE, and rejects Host spoofin
     assert.equal(modelsRes.status, 200);
     const models = await modelsRes.json();
     assert.ok(models.data.some((m) => m.id === 'bridge/latest'));
+    assert.ok(models.data.some((m) => m.id === 'bridge/claude-desktop'));
 
     const treeRes = await fetch(`${base}/api/workspace/tree?workspace=${encodeURIComponent(PROJECT_ROOT)}`);
     assert.equal(treeRes.status, 200);
@@ -89,7 +93,7 @@ test('HTTP server serves health, sessions, models, SSE, and rejects Host spoofin
 
     const sessRes = await fetch(`${base}/api/sessions`);
     const sessData = await sessRes.json();
-    const queueable = (sessData.sessions || []).find((s) => s.provider !== 'claude-code');
+    const queueable = (sessData.sessions || []).find((s) => s.provider !== 'claude-code' && s.provider !== 'claude-desktop');
     if (queueable) {
       const sid = queueable.id;
       const qPost = await fetch(`${base}/api/runs`, {

@@ -8,7 +8,7 @@ import { HermesOrchestrator } from '../src/harness/orchestrator.mjs';
 import { createSubscriptionEnv } from '../src/bridge/native-cli.mjs';
 import { resolveAutoTransport } from '../src/bridge/index.mjs';
 import { wireHermesConfig, wireOpenClawConfig, wireVscodeKeybinding } from '../src/install/wire.mjs';
-import { matchClaudeWindow } from '../src/discovery/windows.mjs';
+import { matchClaudeWindow, mapProcessToProvider } from '../src/discovery/windows.mjs';
 import { PROJECT_ROOT } from '../src/config.mjs';
 
 test('createSubscriptionEnv strips paid API key environment variables', () => {
@@ -168,7 +168,16 @@ test('matchClaudeWindow prioritizes matching VS Code window over Claude Desktop'
   assert.notEqual(forkedWin.hwnd, 2558986);
 });
 
+test('mapProcessToProvider separates claude-desktop, claude-code, and vscode', () => {
+  assert.equal(mapProcessToProvider('claude'), 'claude-desktop');
+  assert.equal(mapProcessToProvider('Claude'), 'claude-desktop');
+  assert.equal(mapProcessToProvider('WindowsTerminal'), 'claude-code');
+  assert.equal(mapProcessToProvider('Code'), 'vscode');
+  assert.equal(mapProcessToProvider('Antigravity IDE'), 'antigravity');
+});
+
 test('resolveAutoTransport routes open GUI IDEs directly to ui-ghost', () => {
+  assert.equal(resolveAutoTransport({ provider: 'claude-desktop', isWindowOpen: true }), 'ui-ghost');
   assert.equal(resolveAutoTransport({ provider: 'antigravity', isWindowOpen: true }), 'ui-ghost');
   assert.equal(resolveAutoTransport({ provider: 'vscode', isWindowOpen: true }), 'ui-ghost');
   assert.equal(resolveAutoTransport({ provider: 'claude-code', isWindowOpen: true, windowProcess: 'Code' }), 'ui-ghost');

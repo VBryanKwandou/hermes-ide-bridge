@@ -10,6 +10,7 @@ import { discoverCursorSessions, loadCursorHistory } from './cursor.mjs';
 import { discoverKiroSessions, loadKiroHistory } from './kiro.mjs';
 
 const PROVIDER_LABELS = {
+  'claude-desktop': { name: 'Claude App', short: 'CD', kind: 'Desktop', subscription: 'Claude Sub' },
   'claude-code': { name: 'Claude Code', short: 'CC', kind: 'CLI', subscription: 'Claude Sub' },
   antigravity: { name: 'Antigravity', short: 'AG', kind: 'IDE', subscription: 'Gemini Sub' },
   vscode: { name: 'VS Code', short: 'VS', kind: 'Copilot Chat', subscription: 'GitHub Copilot' },
@@ -103,6 +104,41 @@ export class SessionRegistry extends EventEmitter {
           agoLabel: formatRelativeAgo(sess.lastActivityMs, nowMs)
         };
       });
+
+      const desktopWins = windowsByProvider.get('claude-desktop') || [];
+      if (desktopWins.length > 0) {
+        coveredProviders.add('claude-desktop');
+        for (const w of desktopWins) {
+          const sid = `claude-desktop:window-${w.hwnd || w.pid}`;
+          const cleanTitle = String(w.title || 'Claude App').replace(/\s+-\s+Claude$/i, '').trim() || 'Claude App';
+          enriched.push({
+            id: sid,
+            provider: 'claude-desktop',
+            providerName: 'Claude App',
+            short: 'CD',
+            kind: 'Desktop',
+            nativeSessionId: `window-${w.hwnd || w.pid}`,
+            title: cleanTitle,
+            workspace: '',
+            workspaceName: 'Claude App',
+            subscription: 'Claude Sub',
+            model: 'claude',
+            modelShort: 'desktop',
+            lastActivityMs: nowMs,
+            preview: `Open Claude App window: ${w.title}`,
+            sourcePath: '',
+            sourceSize: 0,
+            isWindowOpen: true,
+            windowPid: w.pid,
+            windowHwnd: w.hwnd || null,
+            windowTitle: w.title,
+            windowProcess: w.processName || 'claude',
+            verifyCmd: cfg.sessionVerifyCmds[sid] || '',
+            transport: cfg.sessionTransports[sid] || 'ui-ghost',
+            agoLabel: 'just now'
+          });
+        }
+      }
 
       for (const [provider, wins] of windowsByProvider.entries()) {
         if (coveredProviders.has(provider) || wins.length === 0) continue;

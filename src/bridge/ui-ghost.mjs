@@ -21,6 +21,7 @@ const PROVIDER_PROCESS_NAMES = {
   vscode: 'Code',
   cursor: 'Cursor',
   kiro: 'Kiro',
+  'claude-desktop': 'claude',
   'claude-code': 'WindowsTerminal'
 };
 
@@ -137,6 +138,13 @@ async function resolveWindowForSession(session) {
     if (exactHwnd) return exactHwnd;
   }
   const providerWins = wins.filter((w) => w.provider === session.provider);
+  if (session.provider === 'claude-desktop') {
+    if (session.windowPid) {
+      const exactPid = providerWins.find((w) => w.pid === session.windowPid);
+      if (exactPid) return exactPid;
+    }
+    return providerWins[0] || null;
+  }
   if (session.provider === 'antigravity') {
     const sortedAg = [...providerWins].sort((a, b) => {
       const aMain = a.title.includes(' - ') ? 1 : 0;

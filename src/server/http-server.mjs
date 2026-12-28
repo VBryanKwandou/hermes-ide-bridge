@@ -355,6 +355,7 @@ export function createBridgeServer(options = {}) {
         const now = Math.floor(Date.now() / 1000);
         const models = [
           'bridge/latest',
+          'bridge/claude-desktop',
           'bridge/claude-code',
           'bridge/antigravity',
           'bridge/vscode',

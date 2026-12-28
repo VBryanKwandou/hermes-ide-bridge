@@ -11,7 +11,7 @@ export function hasNativeCli(provider) {
   return false;
 }
 
-const GUI_FIRST_PROVIDERS = new Set(['antigravity', 'vscode', 'cursor', 'kiro']);
+const GUI_FIRST_PROVIDERS = new Set(['antigravity', 'vscode', 'cursor', 'kiro', 'claude-desktop']);
 
 export function resolveAutoTransport(session) {
   if (!session) return 'native-cli';
@@ -85,6 +85,16 @@ export async function dispatchToSession({ session, prompt, transport, options = 
   if (!session) throw new Error('Target session is required.');
   const cfg = loadConfig();
   const mode = transport || session.transport || cfg.defaultTransport || 'auto';
+
+  if (session.provider === 'claude-desktop') {
+    return dispatchViaUiGhost({
+      session,
+      prompt,
+      options: { ...options, shortcut: 'none' },
+      onEvent,
+      signal
+    });
+  }
 
   if (mode === 'ui-ghost') {
     if (session.provider === 'claude-code' && session.windowProcess === 'Code') {

@@ -7,7 +7,7 @@ import { buildHarnessPrompt } from './prompt-builder.mjs';
 import { captureWorkspaceSnapshot, computeWorkspaceDiff, runLocalVerifier } from './verifier.mjs';
 
 export function supportsSessionQueue(provider) {
-  return provider !== 'claude-code';
+  return provider !== 'claude-code' && provider !== 'claude-desktop';
 }
 
 export class HermesOrchestrator extends EventEmitter {
