@@ -186,12 +186,17 @@ test('resolveAutoTransport routes open GUI IDEs directly to ui-ghost', () => {
   assert.equal(resolveAutoTransport({ provider: 'cursor', isWindowOpen: true }), 'ui-ghost');
 });
 
-test('ghost-type.ps1 accepts integer AutoSubmit, TargetHwnd, alt+y, contains zero SW_MINIMIZE/SwitchToThisWindow, has IsWindowVisible guard, and reports missing window cleanly', () => {
+test('ghost-type.ps1 accepts integer AutoSubmit, TargetHwnd, TargetKind, SessionTitle, alt+y, contains UIA InvokePattern helpers, zero SW_MINIMIZE/SwitchToThisWindow, has IsWindowVisible guard, and reports missing window cleanly', () => {
   const ghostScript = path.join(PROJECT_ROOT, 'scripts', 'ghost-type.ps1');
   const scriptSrc = fs.readFileSync(ghostScript, 'utf8');
   assert.doesNotMatch(scriptSrc, /SW_MINIMIZE/);
   assert.doesNotMatch(scriptSrc, /SwitchToThisWindow/);
   assert.match(scriptSrc, /IsWindowVisible/);
+  assert.match(scriptSrc, /InvokePattern/);
+  assert.match(scriptSrc, /Send message/);
+  assert.match(scriptSrc, /Toggle Chat/);
+  const claudeDiscSrc = fs.readFileSync(path.join(PROJECT_ROOT, 'src', 'discovery', 'claude.mjs'), 'utf8');
+  assert.match(claudeDiscSrc, /obj\.aiTitle/);
   for (const flagVal of ['1', '0']) {
     const res = spawnSync(
       'powershell.exe',
@@ -207,6 +212,10 @@ test('ghost-type.ps1 accepts integer AutoSubmit, TargetHwnd, alt+y, contains zer
         '999999',
         '-TargetHwnd',
         '0',
+        '-TargetKind',
+        'claude-vscode',
+        '-SessionTitle',
+        'Proyek arbiter',
         '-Shortcut',
         'ctrl+alt+shift+y',
         '-PromptFile',

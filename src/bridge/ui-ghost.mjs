@@ -204,6 +204,17 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
     onEvent({ type: 'ghost_typing', text: prompt, status: 'injecting', targetPid: targetWin.pid, windowTitle: targetWin.title });
   }
 
+  const targetKind = options.targetKind || (
+    session.provider === 'claude-desktop'
+      ? 'claude-desktop'
+      : (session.provider === 'claude-code' && targetWin.processName === 'Code')
+        ? 'claude-vscode'
+        : session.provider === 'vscode'
+          ? 'vscode-copilot'
+          : 'generic'
+  );
+  const sessionTitle = String(options.sessionTitle || session.title || '');
+
   try {
     fs.writeFileSync(promptFilePath, prompt, 'utf8');
     const args = [
@@ -220,6 +231,10 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
       String(targetWin.hwnd || 0),
       '-ProcessName',
       targetWin.processName || PROVIDER_PROCESS_NAMES[session.provider] || '',
+      '-TargetKind',
+      targetKind,
+      '-SessionTitle',
+      sessionTitle,
       '-PromptFile',
       promptFilePath,
       '-Shortcut',
@@ -284,6 +299,11 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
       throw new Error(result.error || 'UI ghost typing failed.');
     }
 
+    const viaParts = [];
+    if (result.submittedVia) viaParts.push(`via ${result.submittedVia}`);
+    if (result.uiaTarget) viaParts.push(`into ${result.uiaTarget}`);
+    const viaDetail = viaParts.length > 0 ? ` (${viaParts.join(' ')})` : '';
+
     if (onEvent) {
       onEvent({
         type: 'ghost_typing',
@@ -292,20 +312,24 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
         targetPid: result.pid,
         windowTitle: result.windowTitle,
         mode: result.mode,
-        charsSent: result.charsSent
+        charsSent: result.charsSent,
+        uiaTarget: result.uiaTarget || '',
+        submittedVia: result.submittedVia || ''
       });
       onEvent({
         type: 'stream',
-        chunk: `Prompt injected into ${result.windowTitle || session.providerName} (PID ${result.pid}) and queued in active chat.\n`
+        chunk: `Prompt injected into ${result.windowTitle || session.providerName} (PID ${result.pid})${viaDetail} and queued in active chat.\n`
       });
     }
 
     if (options.fireAndForget) {
       return {
         transport: 'ui-ghost',
-        reply: `Prompt injected into ${result.windowTitle || session.providerName} (PID ${result.pid}) via ${result.mode} mode.`,
+        reply: `Prompt injected into ${result.windowTitle || session.providerName} (PID ${result.pid})${viaDetail} via ${result.mode} mode.`,
         pid: result.pid,
-        windowTitle: result.windowTitle
+        windowTitle: result.windowTitle,
+        uiaTarget: result.uiaTarget || '',
+        submittedVia: result.submittedVia || ''
       };
     }
 
@@ -342,14 +366,16 @@ export async function dispatchViaUiGhost({ session, prompt, options = {}, onEven
 
     const deltaBytes = Math.max(0, lastSize - preSize);
     const reply = deltaBytes > 0
-      ? `Prompt injected into ${result.windowTitle} (PID ${result.pid}) and queued in active chat. Transcript grew by ${deltaBytes} bytes.`
-      : `Prompt injected into ${result.windowTitle} (PID ${result.pid}) and queued in active chat.`;
+      ? `Prompt injected into ${result.windowTitle} (PID ${result.pid})${viaDetail} and queued in active chat. Transcript grew by ${deltaBytes} bytes.`
+      : `Prompt injected into ${result.windowTitle} (PID ${result.pid})${viaDetail} and queued in active chat.`;
 
     return {
       transport: 'ui-ghost',
       reply,
       pid: result.pid,
       windowTitle: result.windowTitle,
+      uiaTarget: result.uiaTarget || '',
+      submittedVia: result.submittedVia || '',
       transcriptDeltaBytes: deltaBytes
     };
   } finally {

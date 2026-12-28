@@ -71,6 +71,7 @@ export async function discoverClaudeSessions(limit = 15) {
       let preview = '';
       let model = '';
       let customTitle = '';
+      let aiTitle = '';
       let summary = '';
       let firstUserPrompt = '';
 
@@ -82,6 +83,9 @@ export async function discoverClaudeSessions(limit = 15) {
         if (!customTitle && obj.customTitle && typeof obj.customTitle === 'string') {
           customTitle = obj.customTitle.trim();
         }
+        if (!aiTitle && obj.aiTitle && typeof obj.aiTitle === 'string') {
+          aiTitle = obj.aiTitle.trim();
+        }
         if (!summary && obj.type === 'summary' && typeof obj.summary === 'string') {
           summary = obj.summary.trim();
         }
@@ -91,7 +95,7 @@ export async function discoverClaudeSessions(limit = 15) {
             firstUserPrompt = cleanSnippet(text, 64);
           }
         }
-        if (customTitle && summary && firstUserPrompt && cwd) break;
+        if ((customTitle || aiTitle) && summary && firstUserPrompt && cwd) break;
       }
 
       for (let i = tailLines.length - 1; i >= 0; i -= 1) {
@@ -102,6 +106,9 @@ export async function discoverClaudeSessions(limit = 15) {
         if (obj.message?.model && obj.message.model !== '<synthetic>' && !model) model = String(obj.message.model);
         if (!customTitle && obj.customTitle && typeof obj.customTitle === 'string') {
           customTitle = obj.customTitle.trim();
+        }
+        if (!aiTitle && obj.aiTitle && typeof obj.aiTitle === 'string') {
+          aiTitle = obj.aiTitle.trim();
         }
         if (!summary && obj.type === 'summary' && typeof obj.summary === 'string') {
           summary = obj.summary.trim();
@@ -121,7 +128,7 @@ export async function discoverClaudeSessions(limit = 15) {
             preview = cleanSnippet(text);
           }
         }
-        if (cwd && preview && model && customTitle) break;
+        if (cwd && preview && model && (customTitle || aiTitle)) break;
       }
 
       const workspace = cwd || item.projectKey;
@@ -129,9 +136,11 @@ export async function discoverClaudeSessions(limit = 15) {
       const workspaceName = folderName || sessionId.slice(0, 6);
       const title = customTitle
         ? cleanSnippet(customTitle, 64)
-        : summary
-          ? cleanSnippet(summary, 64)
-          : firstUserPrompt || `${workspaceName} (${sessionId.slice(0, 6)})`;
+        : aiTitle
+          ? cleanSnippet(aiTitle, 64)
+          : summary
+            ? cleanSnippet(summary, 64)
+            : firstUserPrompt || `${workspaceName} (${sessionId.slice(0, 6)})`;
       const finalModel = model || 'claude';
 
       results.push({

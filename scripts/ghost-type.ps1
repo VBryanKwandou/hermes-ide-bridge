@@ -2,6 +2,9 @@ param(
   [int]$TargetPid = 0,
   [long]$TargetHwnd = 0,
   [string]$ProcessName = "",
+  [ValidateSet("auto", "claude-desktop", "claude-vscode", "vscode-copilot", "generic")]
+  [string]$TargetKind = "auto",
+  [string]$SessionTitle = "",
   [Parameter(Mandatory = $true)]
   [string]$PromptFile,
   [ValidateSet("none", "ctrl+l", "ctrl+alt+i", "ctrl+escape", "alt+y", "ctrl+alt+shift+y", "vscode-claude-palette")]
@@ -24,6 +27,8 @@ function Write-Result {
     [string]$Mode = "",
     [int]$CharsSent = 0,
     [bool]$RelayFocused = $false,
+    [string]$UiaTarget = "",
+    [string]$SubmittedVia = "",
     [string]$ErrorMessage = ""
   )
   $obj = @{
@@ -34,6 +39,8 @@ function Write-Result {
     mode = $Mode
     charsSent = $CharsSent
     relayFocused = $RelayFocused
+    uiaTarget = $UiaTarget
+    submittedVia = $SubmittedVia
     error = $ErrorMessage
   }
   Write-Output ($obj | ConvertTo-Json -Compress)
@@ -292,6 +299,324 @@ if (-not $loaded) {
 }
 Add-Type -AssemblyName System.Windows.Forms | Out-Null
 
+$uiaReady = $false
+try {
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop | Out-Null
+  $uiaReady = $true
+} catch {
+  $uiaReady = $false
+}
+
+function Get-UiaRoot([IntPtr]$WindowHandle) {
+  if (-not $uiaReady -or $WindowHandle -eq [IntPtr]::Zero) { return $null }
+  try {
+    return [System.Windows.Automation.AutomationElement]::FromHandle($WindowHandle)
+  } catch {
+    return $null
+  }
+}
+
+function Invoke-UiaButton($Button) {
+  if ($null -eq $Button) { return $false }
+  try {
+    if (-not $Button.Current.IsEnabled) { return $false }
+    $pat = $null
+    if ($Button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {
+      $pat.Invoke()
+      return $true
+    }
+  } catch {}
+  return $false
+}
+
+function Normalize-MatchText([string]$Text) {
+  if ([string]::IsNullOrWhiteSpace($Text)) { return "" }
+  $ellipsis = [char]0x2026
+  $s = $Text.ToLowerInvariant().Replace($ellipsis, " ").Replace("...", " ")
+  $s = $s -replace ',\s*editor group\s+\d+\s*$', ''
+  $s = $s -replace '[^a-z0-9\s]+', ' '
+  $s = ($s -replace '\s+', ' ').Trim()
+  return $s
+}
+
+function Test-TitleMatch([string]$Candidate, [string]$TargetTitle) {
+  $a = Normalize-MatchText $Candidate
+  $b = Normalize-MatchText $TargetTitle
+  if (-not $a -or -not $b) { return $false }
+  $minLen = [Math]::Min($a.Length, $b.Length)
+  if ($minLen -ge 10 -and $a.Substring(0, 10) -eq $b.Substring(0, 10)) { return $true }
+  if ($minLen -ge 8 -and ($a.Contains($b) -or $b.Contains($a))) { return $true }
+  $wordsA = @($a -split ' ' | Where-Object { $_.Length -ge 4 } | Select-Object -Unique)
+  $wordsB = @($b -split ' ' | Where-Object { $_.Length -ge 4 } | Select-Object -Unique)
+  $shared = 0
+  foreach ($w in $wordsA) {
+    if ($wordsB -contains $w) { $shared += 1 }
+  }
+  return ($shared -ge 2)
+}
+
+function Get-EditContentText($EditEl) {
+  if ($null -eq $EditEl) { return "" }
+  $parts = @()
+  try {
+    $vp = $null
+    if ($EditEl.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+      $v = $vp.Current.Value
+      if ($v) { return [string]$v }
+    }
+  } catch {}
+  try {
+    $tc = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Text
+    )
+    $children = $EditEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tc)
+    for ($i = 0; $i -lt $children.Count; $i++) {
+      $nm = $children.Item($i).Current.Name
+      if ($nm) { $parts += $nm }
+    }
+  } catch {}
+  return ($parts -join " ").Trim()
+}
+
+function Test-EditHasPromptSnippet($EditEl, [string]$Prompt) {
+  $cur = Get-EditContentText $EditEl
+  if (-not $cur) { return $false }
+  $normCur = Normalize-MatchText $cur
+  $normPrompt = Normalize-MatchText $Prompt
+  if (-not $normPrompt) { return $false }
+  if ($normPrompt.Length -ge 12) {
+    $tailLen = [Math]::Min(20, $normPrompt.Length)
+    $tail = $normPrompt.Substring($normPrompt.Length - $tailLen)
+    if ($normCur.Contains($tail)) { return $true }
+  }
+  if ($normCur.Contains($normPrompt)) { return $true }
+  return $false
+}
+
+function Send-PromptPayload([string]$Text, [string]$Mode) {
+  if ($Mode -eq "paste") {
+    [System.Windows.Forms.Clipboard]::SetText($Text)
+    Start-Sleep -Milliseconds 90
+    [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_V)
+  } else {
+    $normalized = $Text -replace "`r`n", "`n"
+    foreach ($ch in $normalized.ToCharArray()) {
+      if ($ch -eq "`n") {
+        [HermesWin32]::SendKey(0x10, $false)
+        [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
+        [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
+        [HermesWin32]::SendKey(0x10, $true)
+      } else {
+        [HermesWin32]::SendUnicodeChar($ch)
+      }
+      Start-Sleep -Milliseconds 6
+    }
+  }
+}
+
+function Send-EnterKey {
+  [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
+  Start-Sleep -Milliseconds 25
+  [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
+}
+
+function Find-ClaudeDesktopEdit($Root) {
+  if ($null -eq $Root) { return $null }
+  $condEdit = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Edit
+  )
+  $edits = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condEdit)
+  $fallback = $null
+  for ($i = 0; $i -lt $edits.Count; $i++) {
+    $e = $edits.Item($i)
+    try {
+      if (-not $e.Current.IsEnabled -or $e.Current.IsOffscreen) { continue }
+      $aid = [string]$e.Current.AutomationId
+      $nm = [string]$e.Current.Name
+      if ($aid -eq "box" -or $nm -match "Write your prompt|Claude|Message") {
+        return $e
+      }
+      if ($null -eq $fallback) { $fallback = $e }
+    } catch {}
+  }
+  return $fallback
+}
+
+function Find-ClaudeDesktopSendButton($Root) {
+  if ($null -eq $Root) { return $null }
+  $condBtn = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Button
+  )
+  $btns = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condBtn)
+  for ($i = 0; $i -lt $btns.Count; $i++) {
+    $b = $btns.Item($i)
+    try {
+      if (-not $b.Current.IsEnabled -or $b.Current.IsOffscreen) { continue }
+      $nm = [string]$b.Current.Name
+      if ($nm -eq "Send message" -or $nm -match "^Send(\s|$)") {
+        return $b
+      }
+    } catch {}
+  }
+  return $null
+}
+
+function Find-ClaudeVscodeFrameMatch($Root, [string]$TargetTitle) {
+  if ($null -eq $Root) { return $null }
+  $condFrame = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
+    "active-frame"
+  )
+  $condEdit = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Edit
+  )
+  $frames = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condFrame)
+  $entries = @()
+  for ($i = 0; $i -lt $frames.Count; $i++) {
+    $f = $frames.Item($i)
+    try {
+      $edits = $f.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condEdit)
+      $msgEdit = $null
+      for ($j = 0; $j -lt $edits.Count; $j++) {
+        $cand = $edits.Item($j)
+        if ($cand.Current.IsEnabled -and [string]$cand.Current.Name -eq "Message input") {
+          $msgEdit = $cand
+          break
+        }
+      }
+      if ($null -ne $msgEdit) {
+        $entries += @{
+          frame = $f
+          edit = $msgEdit
+          name = [string]$f.Current.Name
+          offscreen = [bool]$f.Current.IsOffscreen
+          focused = [bool]$msgEdit.Current.HasKeyboardFocus
+        }
+      }
+    } catch {}
+  }
+  if ($entries.Count -eq 0) { return $null }
+  if (-not [string]::IsNullOrWhiteSpace($TargetTitle)) {
+    foreach ($ent in $entries) {
+      if (Test-TitleMatch $ent.name $TargetTitle) {
+        return $ent
+      }
+    }
+  }
+  return @{ entries = $entries; unmatched = $true }
+}
+
+function Find-ClaudeVscodeSendButton($Frame) {
+  if ($null -eq $Frame) { return $null }
+  $condBtn = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Button
+  )
+  $btns = $Frame.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condBtn)
+  for ($i = 0; $i -lt $btns.Count; $i++) {
+    $b = $btns.Item($i)
+    try {
+      if ([string]$b.Current.Name -eq "Send message") {
+        return $b
+      }
+    } catch {}
+  }
+  return $null
+}
+
+function Select-VscodeTabByTitle($Root, [string]$TargetTitle) {
+  if ($null -eq $Root -or [string]::IsNullOrWhiteSpace($TargetTitle)) { return $false }
+  $condTab = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::TabItem
+  )
+  $tabs = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condTab)
+  for ($i = 0; $i -lt $tabs.Count; $i++) {
+    $t = $tabs.Item($i)
+    try {
+      $nm = [string]$t.Current.Name
+      if (-not (Test-TitleMatch $nm $TargetTitle)) { continue }
+      $sel = $null
+      if ($t.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sel)) {
+        $sel.Select()
+        return $true
+      }
+      $inv = $null
+      if ($t.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+        $inv.Invoke()
+        return $true
+      }
+    } catch {}
+  }
+  return $false
+}
+
+function Find-CopilotChatEdit($Root) {
+  if ($null -eq $Root) { return $null }
+  $condEdit = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Edit
+  )
+  $edits = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condEdit)
+  for ($i = 0; $i -lt $edits.Count; $i++) {
+    $e = $edits.Item($i)
+    try {
+      if ($e.Current.IsOffscreen -or -not $e.Current.IsEnabled) { continue }
+      $nm = [string]$e.Current.Name
+      if ($nm -eq "Message input") { continue }
+      if ($nm -match "Chat Input|Ask Copilot|Ask anything|Chat|Copilot|Type to ask") {
+        return $e
+      }
+    } catch {}
+  }
+  return $null
+}
+
+function Find-VscodeToggleChatButton($Root) {
+  if ($null -eq $Root) { return $null }
+  $condBtn = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Button
+  )
+  $btns = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condBtn)
+  for ($i = 0; $i -lt $btns.Count; $i++) {
+    $b = $btns.Item($i)
+    try {
+      if ($b.Current.IsOffscreen -or -not $b.Current.IsEnabled) { continue }
+      $nm = [string]$b.Current.Name
+      if ($nm -match "^Toggle Chat|^Open Chat") {
+        return $b
+      }
+    } catch {}
+  }
+  return $null
+}
+
+function Find-CopilotSendButton($Root) {
+  if ($null -eq $Root) { return $null }
+  $condBtn = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Button
+  )
+  $btns = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condBtn)
+  for ($i = 0; $i -lt $btns.Count; $i++) {
+    $b = $btns.Item($i)
+    try {
+      if ($b.Current.IsOffscreen -or -not $b.Current.IsEnabled) { continue }
+      $nm = [string]$b.Current.Name
+      if ($nm -eq "Send message") { continue }
+      if ($nm -match "^Send(\s|\(|$)") {
+        return $b
+      }
+    } catch {}
+  }
+  return $null
+}
+
 $hwnd = [IntPtr]::Zero
 $strictHwnd = $false
 $resolvedPid = 0
@@ -347,18 +672,11 @@ if (-not $focused) {
 }
 
 $relayFocused = $false
-if (-not [string]::IsNullOrWhiteSpace($PostFocusUrl)) {
-  try {
-    $bodyToSend = if ([string]::IsNullOrWhiteSpace($PostFocusBody)) { "{}" } else { $PostFocusBody }
-    $resp = Invoke-RestMethod -Uri $PostFocusUrl -Method Post -ContentType "application/json" -Body $bodyToSend -TimeoutSec 2 -ErrorAction Stop
-    if ($resp -and $resp.ok) {
-      $relayFocused = $true
-      Start-Sleep -Milliseconds 420
-    }
-  } catch {}
-}
+$uiaTarget = ""
+$submittedVia = ""
+$handledByUia = $false
 
-$needsClipboard = ($TypingMode -eq "paste") -or ((-not $relayFocused) -and ($Shortcut -eq "vscode-claude-palette"))
+$needsClipboard = ($TypingMode -eq "paste") -or ($Shortcut -eq "vscode-claude-palette")
 $hadText = $false
 $previousText = ""
 if ($needsClipboard) {
@@ -371,66 +689,234 @@ if ($needsClipboard) {
 }
 
 try {
-  if (-not $relayFocused) {
-    if ($Shortcut -eq "ctrl+l") {
-      [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_L)
-      Start-Sleep -Milliseconds 180
-    } elseif ($Shortcut -eq "ctrl+alt+i") {
-      [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU), [HermesWin32]::VK_I)
-      Start-Sleep -Milliseconds 240
-    } elseif ($Shortcut -eq "ctrl+escape") {
-      [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_ESCAPE)
-      Start-Sleep -Milliseconds 240
-    } elseif ($Shortcut -eq "alt+y") {
-      [HermesWin32]::SendChord(@([HermesWin32]::VK_MENU), [HermesWin32]::VK_Y)
-      Start-Sleep -Milliseconds 420
-    } elseif ($Shortcut -eq "ctrl+alt+shift+y") {
-      [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_Y)
-      Start-Sleep -Milliseconds 380
-    } elseif ($Shortcut -eq "vscode-claude-palette") {
-      [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_P)
-      Start-Sleep -Milliseconds 300
-      [System.Windows.Forms.Clipboard]::SetText("Claude Code: Focus Input")
-      Start-Sleep -Milliseconds 80
-      [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_V)
-      Start-Sleep -Milliseconds 260
-      [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
-      Start-Sleep -Milliseconds 25
-      [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
-      Start-Sleep -Milliseconds 550
+  $uiaRoot = if ($TargetKind -in @("claude-desktop", "claude-vscode", "vscode-copilot")) { Get-UiaRoot $hwnd } else { $null }
+
+  if ($TargetKind -eq "claude-desktop" -and $null -ne $uiaRoot) {
+    $edit = Find-ClaudeDesktopEdit $uiaRoot
+    if ($null -eq $edit) {
+      Start-Sleep -Milliseconds 250
+      $edit = Find-ClaudeDesktopEdit $uiaRoot
+    }
+    if ($null -ne $edit) {
+      $edit.SetFocus()
+      Start-Sleep -Milliseconds 140
+      $uiaTarget = "claude-desktop:" + [string]$edit.Current.Name
+      Send-PromptPayload $promptText $TypingMode
+      Start-Sleep -Milliseconds 360
+      if ($AutoSubmit -ne 0) {
+        $sendBtn = $null
+        for ($poll = 0; $poll -lt 5; $poll++) {
+          $sendBtn = Find-ClaudeDesktopSendButton $uiaRoot
+          if ($null -ne $sendBtn) { break }
+          Start-Sleep -Milliseconds 100
+        }
+        if ($null -ne $sendBtn -and (Invoke-UiaButton $sendBtn)) {
+          $submittedVia = "uia-invoke"
+          Start-Sleep -Milliseconds 450
+          $stillBtn = Find-ClaudeDesktopSendButton $uiaRoot
+          if ($null -ne $stillBtn -and (Test-EditHasPromptSnippet $edit $promptText)) {
+            Send-EnterKey
+            $submittedVia = "uia-invoke+enter"
+            Start-Sleep -Milliseconds 240
+          }
+        } else {
+          Send-EnterKey
+          $submittedVia = "enter"
+          Start-Sleep -Milliseconds 240
+        }
+      }
+      $handledByUia = $true
+    }
+  } elseif ($TargetKind -eq "claude-vscode" -and $null -ne $uiaRoot) {
+    $match = Find-ClaudeVscodeFrameMatch $uiaRoot $SessionTitle
+    if ($null -eq $match) {
+      Start-Sleep -Milliseconds 220
+      $match = Find-ClaudeVscodeFrameMatch $uiaRoot $SessionTitle
+    }
+    if ($null -ne $match -and $match.unmatched -and -not [string]::IsNullOrWhiteSpace($SessionTitle)) {
+      if (Select-VscodeTabByTitle $uiaRoot $SessionTitle) {
+        Start-Sleep -Milliseconds 380
+        $retry = Find-ClaudeVscodeFrameMatch $uiaRoot $SessionTitle
+        if ($null -ne $retry -and -not $retry.unmatched) {
+          $match = $retry
+        }
+      }
+    }
+    $chosen = $null
+    if ($null -ne $match -and -not $match.unmatched) {
+      $chosen = $match
+    } elseif ($null -ne $match -and $match.entries) {
+      foreach ($ent in $match.entries) {
+        if ($ent.focused) { $chosen = $ent; break }
+      }
+      if ($null -eq $chosen) {
+        foreach ($ent in $match.entries) {
+          if (-not $ent.offscreen) { $chosen = $ent; break }
+        }
+      }
+      if ($null -eq $chosen) { $chosen = $match.entries[0] }
+    }
+    if ($null -ne $chosen) {
+      $frame = $chosen.frame
+      $edit = $chosen.edit
+      $edit.SetFocus()
+      Start-Sleep -Milliseconds 140
+      $hasFocus = $false
+      try { $hasFocus = [bool]$edit.Current.HasKeyboardFocus } catch {}
+      if (-not $hasFocus) {
+        if (-not [string]::IsNullOrWhiteSpace($PostFocusUrl)) {
+          try {
+            $bodyToSend = if ([string]::IsNullOrWhiteSpace($PostFocusBody)) { "{}" } else { $PostFocusBody }
+            $resp = Invoke-RestMethod -Uri $PostFocusUrl -Method Post -ContentType "application/json" -Body $bodyToSend -TimeoutSec 2 -ErrorAction Stop
+            if ($resp -and $resp.ok) {
+              $relayFocused = $true
+              Start-Sleep -Milliseconds 260
+            }
+          } catch {}
+        }
+        if (-not $relayFocused) {
+          [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_Y)
+          Start-Sleep -Milliseconds 260
+        }
+      }
+      $uiaTarget = "claude-vscode:" + [string]$chosen.name
+      Send-PromptPayload $promptText $TypingMode
+      Start-Sleep -Milliseconds 320
+      if ($AutoSubmit -ne 0) {
+        $sendBtn = $null
+        for ($poll = 0; $poll -lt 6; $poll++) {
+          $candBtn = Find-ClaudeVscodeSendButton $frame
+          if ($null -ne $candBtn) {
+            try {
+              if ($candBtn.Current.IsEnabled) {
+                $sendBtn = $candBtn
+                break
+              }
+            } catch {}
+          }
+          Start-Sleep -Milliseconds 100
+        }
+        if ($null -ne $sendBtn -and (Invoke-UiaButton $sendBtn)) {
+          $submittedVia = "uia-invoke"
+          Start-Sleep -Milliseconds 380
+          $stillBtn = Find-ClaudeVscodeSendButton $frame
+          if ($null -ne $stillBtn) {
+            try {
+              if ($stillBtn.Current.IsEnabled) {
+                Send-EnterKey
+                $submittedVia = "uia-invoke+enter"
+                Start-Sleep -Milliseconds 240
+              }
+            } catch {}
+          }
+        } else {
+          Send-EnterKey
+          $submittedVia = "enter"
+          Start-Sleep -Milliseconds 240
+        }
+      }
+      $handledByUia = $true
+    }
+  } elseif ($TargetKind -eq "vscode-copilot" -and $null -ne $uiaRoot) {
+    $chatEdit = Find-CopilotChatEdit $uiaRoot
+    if ($null -eq $chatEdit) {
+      $toggleBtn = Find-VscodeToggleChatButton $uiaRoot
+      if ($null -ne $toggleBtn) {
+        [void](Invoke-UiaButton $toggleBtn)
+      } else {
+        [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU), [HermesWin32]::VK_I)
+      }
+      for ($poll = 0; $poll -lt 4; $poll++) {
+        Start-Sleep -Milliseconds 350
+        $chatEdit = Find-CopilotChatEdit $uiaRoot
+        if ($null -ne $chatEdit) { break }
+      }
+      if ($null -eq $chatEdit) {
+        try {
+          $fe = [System.Windows.Automation.AutomationElement]::FocusedElement
+          if ($null -ne $fe -and $fe.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and [string]$fe.Current.Name -ne "Message input") {
+            $chatEdit = $fe
+          }
+        } catch {}
+      }
+    }
+    if ($null -ne $chatEdit) {
+      $chatEdit.SetFocus()
+      Start-Sleep -Milliseconds 140
+      $uiaTarget = "vscode-copilot:" + [string]$chatEdit.Current.Name
+      Send-PromptPayload $promptText $TypingMode
+      Start-Sleep -Milliseconds 320
+      if ($AutoSubmit -ne 0) {
+        $sendBtn = Find-CopilotSendButton $uiaRoot
+        if ($null -ne $sendBtn -and (Invoke-UiaButton $sendBtn)) {
+          $submittedVia = "uia-invoke"
+          Start-Sleep -Milliseconds 350
+          if (Test-EditHasPromptSnippet $chatEdit $promptText) {
+            Send-EnterKey
+            $submittedVia = "uia-invoke+enter"
+            Start-Sleep -Milliseconds 220
+          }
+        } else {
+          Send-EnterKey
+          $submittedVia = "enter"
+          Start-Sleep -Milliseconds 220
+        }
+      }
+      $handledByUia = $true
     }
   }
 
-  if ($TypingMode -eq "paste") {
-    [System.Windows.Forms.Clipboard]::SetText($promptText)
-    Start-Sleep -Milliseconds 90
-    [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_V)
-    Start-Sleep -Milliseconds 240
+  if (-not $handledByUia) {
+    if (-not [string]::IsNullOrWhiteSpace($PostFocusUrl)) {
+      try {
+        $bodyToSend = if ([string]::IsNullOrWhiteSpace($PostFocusBody)) { "{}" } else { $PostFocusBody }
+        $resp = Invoke-RestMethod -Uri $PostFocusUrl -Method Post -ContentType "application/json" -Body $bodyToSend -TimeoutSec 2 -ErrorAction Stop
+        if ($resp -and $resp.ok) {
+          $relayFocused = $true
+          Start-Sleep -Milliseconds 420
+        }
+      } catch {}
+    }
+
+    if (-not $relayFocused) {
+      if ($Shortcut -eq "ctrl+l") {
+        [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_L)
+        Start-Sleep -Milliseconds 180
+      } elseif ($Shortcut -eq "ctrl+alt+i") {
+        [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU), [HermesWin32]::VK_I)
+        Start-Sleep -Milliseconds 240
+      } elseif ($Shortcut -eq "ctrl+escape") {
+        [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_ESCAPE)
+        Start-Sleep -Milliseconds 240
+      } elseif ($Shortcut -eq "alt+y") {
+        [HermesWin32]::SendChord(@([HermesWin32]::VK_MENU), [HermesWin32]::VK_Y)
+        Start-Sleep -Milliseconds 420
+      } elseif ($Shortcut -eq "ctrl+alt+shift+y") {
+        [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_Y)
+        Start-Sleep -Milliseconds 380
+      } elseif ($Shortcut -eq "vscode-claude-palette") {
+        [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_P)
+        Start-Sleep -Milliseconds 300
+        [System.Windows.Forms.Clipboard]::SetText("Claude Code: Focus Input")
+        Start-Sleep -Milliseconds 80
+        [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL), [HermesWin32]::VK_V)
+        Start-Sleep -Milliseconds 260
+        Send-EnterKey
+        Start-Sleep -Milliseconds 550
+      }
+    }
+
+    Send-PromptPayload $promptText $TypingMode
+    if ($TypingMode -eq "paste") {
+      Start-Sleep -Milliseconds 240
+    } else {
+      Start-Sleep -Milliseconds 100
+    }
     if ($AutoSubmit -ne 0) {
-      [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
-      Start-Sleep -Milliseconds 25
-      [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
+      Send-EnterKey
+      $submittedVia = "enter"
     }
     Start-Sleep -Milliseconds 280
-  } else {
-    $normalized = $promptText -replace "`r`n", "`n"
-    foreach ($ch in $normalized.ToCharArray()) {
-      if ($ch -eq "`n") {
-        [HermesWin32]::SendKey(0x10, $false)
-        [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
-        [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
-        [HermesWin32]::SendKey(0x10, $true)
-      } else {
-        [HermesWin32]::SendUnicodeChar($ch)
-      }
-      Start-Sleep -Milliseconds 6
-    }
-    if ($AutoSubmit -ne 0) {
-      Start-Sleep -Milliseconds 100
-      [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $false)
-      Start-Sleep -Milliseconds 25
-      [HermesWin32]::SendKey([HermesWin32]::VK_RETURN, $true)
-    }
   }
 } finally {
   if ($needsClipboard) {
@@ -448,4 +934,4 @@ if (-not [HermesWin32]::IsWindowVisible($hwnd)) {
   [void][HermesWin32]::ShowWindow($hwnd, [HermesWin32]::SW_SHOW)
 }
 
-Write-Result -Ok $true -PidValue $resolvedPid -HwndValue $hwnd.ToInt64() -WindowTitle $winTitle -Mode $TypingMode -CharsSent $promptText.Length -RelayFocused $relayFocused
+Write-Result -Ok $true -PidValue $resolvedPid -HwndValue $hwnd.ToInt64() -WindowTitle $winTitle -Mode $TypingMode -CharsSent $promptText.Length -RelayFocused $relayFocused -UiaTarget $uiaTarget -SubmittedVia $submittedVia

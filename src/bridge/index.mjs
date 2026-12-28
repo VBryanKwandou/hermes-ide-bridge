@@ -55,7 +55,12 @@ async function dispatchClaudeViaCodeWindow({ session, prompt, options = {}, onEv
     }
   }
 
-  const nextOptions = { ...options, shortcut: 'ctrl+alt+shift+y' };
+  const nextOptions = {
+    ...options,
+    shortcut: 'ctrl+alt+shift+y',
+    targetKind: 'claude-vscode',
+    sessionTitle: session.title || ''
+  };
   if (matchedRelay) {
     nextOptions.postFocusUrl = `${matchedRelay.url}/dispatch`;
     nextOptions.postFocusBody = JSON.stringify({ target: 'claude-vscode', prompt: '__focus_only__' });
@@ -90,7 +95,12 @@ export async function dispatchToSession({ session, prompt, transport, options = 
     return dispatchViaUiGhost({
       session,
       prompt,
-      options: { ...options, shortcut: 'none' },
+      options: {
+        ...options,
+        shortcut: 'none',
+        targetKind: 'claude-desktop',
+        sessionTitle: session.title || ''
+      },
       onEvent,
       signal
     });
@@ -100,7 +110,10 @@ export async function dispatchToSession({ session, prompt, transport, options = 
     if (session.provider === 'claude-code' && session.windowProcess === 'Code') {
       return dispatchClaudeViaCodeWindow({ session, prompt, options, onEvent, signal });
     }
-    return dispatchViaUiGhost({ session, prompt, options, onEvent, signal });
+    const nextOpts = session.provider === 'vscode'
+      ? { ...options, targetKind: 'vscode-copilot', sessionTitle: session.title || '' }
+      : options;
+    return dispatchViaUiGhost({ session, prompt, options: nextOpts, onEvent, signal });
   }
 
   if (mode === 'native-cli') {
@@ -122,6 +135,13 @@ export async function dispatchToSession({ session, prompt, transport, options = 
       if (relayRes.ok) {
         return { transport: 'vscode-relay', mode: relayRes.mode, reply: 'Opened VS Code Copilot Chat with prompt via relay.' };
       }
+      return dispatchViaUiGhost({
+        session,
+        prompt,
+        options: { ...options, targetKind: 'vscode-copilot', sessionTitle: session.title || '' },
+        onEvent,
+        signal
+      });
     }
     return dispatchViaUiGhost({ session, prompt, options, onEvent, signal });
   }
