@@ -875,13 +875,14 @@ try {
 
       $clicked = Click-UiaElementCenter $edit $hwnd $uiaRoot
       if ($clicked) {
+        Start-Sleep -Milliseconds 160
+      } else {
+        try { $edit.SetFocus() } catch {}
         Start-Sleep -Milliseconds 120
-      }
-      try { $edit.SetFocus() } catch {}
-      Start-Sleep -Milliseconds 80
-      if (-not $clicked -and -not $relayFocused) {
-        [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_Y)
-        Start-Sleep -Milliseconds 280
+        if (-not $relayFocused) {
+          [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_Y)
+          Start-Sleep -Milliseconds 280
+        }
       }
 
       Send-PromptPayload $promptText $TypingMode
@@ -920,9 +921,9 @@ try {
             [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_Y)
           }
         }
-        Start-Sleep -Milliseconds 180
+        Start-Sleep -Milliseconds 200
         Send-PromptPayload $promptText $TypingMode
-        Start-Sleep -Milliseconds 380
+        Start-Sleep -Milliseconds 400
         for ($poll = 0; $poll -lt 6; $poll++) {
           $candBtn = Find-ClaudeVscodeSendButton $frame
           if ($null -ne $candBtn) {
@@ -948,14 +949,21 @@ try {
       } elseif ($AutoSubmit -ne 0) {
         if ($null -ne $sendBtn -and (Invoke-UiaButton $sendBtn)) {
           $submittedVia = "uia-invoke"
-          Start-Sleep -Milliseconds 420
+          Start-Sleep -Milliseconds 400
           $stillBtn = Find-ClaudeVscodeSendButton $frame
           if ($null -ne $stillBtn) {
             try {
               if ($stillBtn.Current.IsEnabled) {
-                Send-EnterKey
-                $submittedVia = "uia-invoke+enter"
-                Start-Sleep -Milliseconds 320
+                if (Click-UiaElementCenter $stillBtn $hwnd $uiaRoot) {
+                  $submittedVia = "uia-invoke+click"
+                  Start-Sleep -Milliseconds 400
+                }
+                $stillBtn2 = Find-ClaudeVscodeSendButton $frame
+                if ($null -ne $stillBtn2 -and $stillBtn2.Current.IsEnabled) {
+                  Send-EnterKey
+                  $submittedVia = "$submittedVia+enter"
+                  Start-Sleep -Milliseconds 320
+                }
               }
             } catch {}
           }
@@ -994,10 +1002,13 @@ try {
     }
     if ($null -ne $chatEdit) {
       $uiaTarget = "vscode-copilot:" + [string]$chatEdit.Current.Name
-      [void](Click-UiaElementCenter $chatEdit $hwnd $uiaRoot)
-      Start-Sleep -Milliseconds 120
-      try { $chatEdit.SetFocus() } catch {}
-      Start-Sleep -Milliseconds 80
+      $cpClicked = Click-UiaElementCenter $chatEdit $hwnd $uiaRoot
+      if ($cpClicked) {
+        Start-Sleep -Milliseconds 160
+      } else {
+        try { $chatEdit.SetFocus() } catch {}
+        Start-Sleep -Milliseconds 120
+      }
       Send-PromptPayload $promptText $TypingMode
       Start-Sleep -Milliseconds 340
       $copilotSend = Find-CopilotSendButton $uiaRoot
