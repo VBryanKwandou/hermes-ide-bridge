@@ -4,7 +4,7 @@ param(
   [string]$ProcessName = "",
   [Parameter(Mandatory = $true)]
   [string]$PromptFile,
-  [ValidateSet("none", "ctrl+l", "ctrl+alt+i", "ctrl+escape", "alt+y", "vscode-claude-palette")]
+  [ValidateSet("none", "ctrl+l", "ctrl+alt+i", "ctrl+escape", "alt+y", "ctrl+alt+shift+y", "vscode-claude-palette")]
   [string]$Shortcut = "none",
   [ValidateSet("paste", "keystroke")]
   [string]$TypingMode = "paste",
@@ -384,6 +384,9 @@ try {
     } elseif ($Shortcut -eq "alt+y") {
       [HermesWin32]::SendChord(@([HermesWin32]::VK_MENU), [HermesWin32]::VK_Y)
       Start-Sleep -Milliseconds 420
+    } elseif ($Shortcut -eq "ctrl+alt+shift+y") {
+      [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_MENU, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_Y)
+      Start-Sleep -Milliseconds 380
     } elseif ($Shortcut -eq "vscode-claude-palette") {
       [HermesWin32]::SendChord(@([HermesWin32]::VK_CONTROL, [HermesWin32]::VK_SHIFT), [HermesWin32]::VK_P)
       Start-Sleep -Milliseconds 300

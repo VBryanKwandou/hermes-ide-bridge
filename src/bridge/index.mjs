@@ -55,7 +55,7 @@ async function dispatchClaudeViaCodeWindow({ session, prompt, options = {}, onEv
     }
   }
 
-  const nextOptions = { ...options, shortcut: 'vscode-claude-palette' };
+  const nextOptions = { ...options, shortcut: 'ctrl+alt+shift+y' };
   if (matchedRelay) {
     nextOptions.postFocusUrl = `${matchedRelay.url}/dispatch`;
     nextOptions.postFocusBody = JSON.stringify({ target: 'claude-vscode', prompt: '__focus_only__' });
@@ -64,8 +64,8 @@ async function dispatchClaudeViaCodeWindow({ session, prompt, options = {}, onEv
   if (onEvent) {
     const targetDesc = `${session.windowTitle || 'VS Code'} (HWND ${session.windowHwnd || session.windowPid || 'auto'})`;
     const focusDesc = matchedRelay
-      ? `post-focus relay (${matchedRelay.url}) with Command Palette (Claude Code: Focus Input) fallback`
-      : 'Command Palette (Claude Code: Focus Input)';
+      ? `post-focus relay (${matchedRelay.url}) with direct keybinding (Ctrl+Alt+Shift+Y -> claude-vscode.focus) fallback`
+      : 'direct keybinding (Ctrl+Alt+Shift+Y -> claude-vscode.focus)';
     onEvent({
       type: 'stream',
       chunk: `Targeting ${targetDesc} and focusing Claude input via ${focusDesc}.\n`

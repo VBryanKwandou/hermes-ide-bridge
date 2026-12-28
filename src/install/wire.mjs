@@ -52,6 +52,53 @@ function copyDirRecursive(src, dest) {
   }
 }
 
+function parseKeybindingsJsonc(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return [];
+  try {
+    const parsed = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    const stripped = trimmed
+      .replace(/^\s*\/\/.*$/gm, '')
+      .replace(/,\s*([}\]])/g, '$1');
+    const parsed = JSON.parse(stripped);
+    return Array.isArray(parsed) ? parsed : [];
+  }
+}
+
+export function wireVscodeKeybinding({ keybindingsPath } = {}) {
+  const { appData } = getRuntimePaths();
+  const targetPath = keybindingsPath || path.join(appData, 'Code', 'User', 'keybindings.json');
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const backupPath = makeBackup(targetPath);
+
+  let items = [];
+  if (fs.existsSync(targetPath)) {
+    const raw = fs.readFileSync(targetPath, 'utf8');
+    items = parseKeybindingsJsonc(raw);
+  }
+
+  const alreadyExists = items.some(
+    (entry) =>
+      entry &&
+      typeof entry === 'object' &&
+      String(entry.key || '').toLowerCase() === 'ctrl+alt+shift+y' &&
+      String(entry.command || '') === 'claude-vscode.focus'
+  );
+
+  if (!alreadyExists) {
+    items.push({
+      key: 'ctrl+alt+shift+y',
+      command: 'claude-vscode.focus',
+      args: 'fromElsewhere'
+    });
+    fs.writeFileSync(targetPath, `${JSON.stringify(items, null, 2)}\n`, 'utf8');
+  }
+
+  return { ok: true, keybindingsPath: targetPath, backupPath, added: !alreadyExists };
+}
+
 export function installVscodeRelay() {
   const { sourceDir, targetDir } = getVscodeRelayPaths();
   if (!fs.existsSync(sourceDir)) {
@@ -73,7 +120,15 @@ export function installVscodeRelay() {
     copyDirRecursive(sourceDir, antigravityTargetDir);
   }
 
-  return { ok: true, sourceDir, targetDir, antigravityTargetDir, port: 4791 };
+  let keybindingWired = false;
+  let keybindingsPath = null;
+  try {
+    const kbRes = wireVscodeKeybinding();
+    keybindingWired = Boolean(kbRes.ok);
+    keybindingsPath = kbRes.keybindingsPath;
+  } catch {}
+
+  return { ok: true, sourceDir, targetDir, antigravityTargetDir, keybindingWired, keybindingsPath, port: 4791 };
 }
 
 export function getIntegrationStatus({ port = 4789 } = {}) {

@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { HermesOrchestrator } from '../src/harness/orchestrator.mjs';
 import { createSubscriptionEnv } from '../src/bridge/native-cli.mjs';
 import { resolveAutoTransport } from '../src/bridge/index.mjs';
-import { wireHermesConfig, wireOpenClawConfig } from '../src/install/wire.mjs';
+import { wireHermesConfig, wireOpenClawConfig, wireVscodeKeybinding } from '../src/install/wire.mjs';
 import { matchClaudeWindow } from '../src/discovery/windows.mjs';
 import { PROJECT_ROOT } from '../src/config.mjs';
 
@@ -118,6 +118,36 @@ test('wireHermesConfig and wireOpenClawConfig create backups and preserve existi
   }
 });
 
+test('wireVscodeKeybinding creates backup, preserves existing bindings, and is idempotent', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-kb-'));
+  try {
+    const kbPath = path.join(dir, 'keybindings.json');
+    fs.writeFileSync(
+      kbPath,
+      JSON.stringify([{ key: 'ctrl+alt+r', command: 'claude-vscode.reopenClosedSession' }], null, 2),
+      'utf8'
+    );
+    const first = wireVscodeKeybinding({ keybindingsPath: kbPath });
+    assert.equal(first.ok, true);
+    assert.equal(first.added, true);
+    assert.ok(fs.existsSync(first.backupPath));
+    const parsed1 = JSON.parse(fs.readFileSync(kbPath, 'utf8'));
+    assert.equal(parsed1.length, 2);
+    assert.equal(parsed1[0].command, 'claude-vscode.reopenClosedSession');
+    assert.equal(parsed1[1].key, 'ctrl+alt+shift+y');
+    assert.equal(parsed1[1].command, 'claude-vscode.focus');
+    assert.equal(parsed1[1].args, 'fromElsewhere');
+
+    const second = wireVscodeKeybinding({ keybindingsPath: kbPath });
+    assert.equal(second.ok, true);
+    assert.equal(second.added, false);
+    const parsed2 = JSON.parse(fs.readFileSync(kbPath, 'utf8'));
+    assert.equal(parsed2.length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('matchClaudeWindow prioritizes matching VS Code window over Claude Desktop', () => {
   const providerWins = [
     { provider: 'claude-code', processName: 'claude', pid: 32508, hwnd: 2558986, title: 'Greeting - Claude' }
@@ -169,7 +199,7 @@ test('ghost-type.ps1 accepts integer AutoSubmit, TargetHwnd, alt+y, contains zer
         '-TargetHwnd',
         '0',
         '-Shortcut',
-        'vscode-claude-palette',
+        'ctrl+alt+shift+y',
         '-PromptFile',
         path.join(os.tmpdir(), 'missing-hermes-prompt-file.utf8'),
         '-AutoSubmit',
@@ -201,7 +231,7 @@ test('ghost-type.ps1 accepts integer AutoSubmit, TargetHwnd, alt+y, contains zer
         '-TargetHwnd',
         '0',
         '-Shortcut',
-        'vscode-claude-palette',
+        'ctrl+alt+shift+y',
         '-ProcessName',
         'NoSuchIdeProc',
         '-PromptFile',
